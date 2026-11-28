@@ -2862,6 +2862,11 @@ export interface components {
       shard_index?: number;
       /** @description Total number of shards in this download. */
       shard_count?: number;
+      /**
+       * Format: int64
+       * @description Bytes of the local engine counted inside total_bytes, present while a first custom download also fetches the engine.
+       */
+      engine_total_bytes?: number;
     };
     LocalModelEndpoint: {
       base_url: string;
