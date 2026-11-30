@@ -348,3 +348,42 @@ it("joins failure messages with single terminal punctuation and redacts secrets"
     "The upstream tool could not verify the local stack binding: Restore the existing install and try again. Bearer [REDACTED]. Existing resources were preserved.",
   );
 });
+
+it("skips telemetry and non-error JSON objects in stderr and strips ANSI and error prefixes", () => {
+  expect(
+    localmodelsFailure(["source", "apply"], {
+      code: 1,
+      stdout: "",
+      stderr: [
+        '{"kind":"stage","stage":"download","state":"connecting"}',
+        '{"kind":"progress","unit":"bytes","completed":10,"total":100}',
+        '{"baseUrl":"https://api.example.com","apiKey":"secret"}',
+      ].join("\n"),
+    }).cause,
+  ).toBeUndefined();
+
+  expect(
+    localmodelsFailure(["source", "check"], {
+      code: 1,
+      stdout: "",
+      stderr:
+        "\u001b[31merror:\u001b[0m Runtime state has a foreign or unreadable owner\r\n",
+    }).cause,
+  ).toBe("Runtime state has a foreign or unreadable owner");
+
+  expect(
+    localmodelsFailure(["source", "check"], {
+      code: 1,
+      stdout: "",
+      stderr: "error:   \r\n",
+    }).cause,
+  ).toBeUndefined();
+
+  expect(
+    localmodelsFailure(["source", "apply"], {
+      code: 1,
+      stdout: "",
+      stderr: `${JSON.stringify({ event: "error", detail: "state directory has foreign owner" })}\n`,
+    }).cause,
+  ).toBe("state directory has foreign owner");
+});

@@ -8,6 +8,10 @@ import {
 } from "@linger/service-kit/byok-endpoint";
 import { atomicPrivate, readPrivate } from "./instance.js";
 import {
+  formatFailureLine,
+  localmodelsFailure,
+} from "./localmodels-failure.js";
+import {
   localmodelsBaseDirectory,
   localmodelsStateDirectory,
   runLocalmodels,
@@ -217,16 +221,91 @@ function byokStdin(config: ByokEndpoint & Partial<ByokConfiguration>): string {
   });
 }
 
+// Short placeholder keys (for example "k" or "local" for unauthenticated local
+// servers) must not mangle ordinary English words when echoed nowhere; header,
+// assignment, and URL redaction still strip them everywhere credentials appear.
+const MIN_BARE_SECRET_REDACTION_LENGTH = 6;
+
+function redactByokSecret(text: string, secret?: string): string {
+  const trimmedSecret = secret?.trim();
+  if (!trimmedSecret || trimmedSecret.length < MIN_BARE_SECRET_REDACTION_LENGTH)
+    return text;
+  let sanitized = text.replaceAll(trimmedSecret, "[REDACTED]");
+  const encoded = encodeURIComponent(trimmedSecret);
+  if (encoded !== trimmedSecret)
+    sanitized = sanitized.replaceAll(encoded, "[REDACTED]");
+  return sanitized;
+}
+
+function isTelemetryJsonEvent(record: Record<string, unknown>): boolean {
+  return (
+    record.kind === "progress" ||
+    record.kind === "stage" ||
+    record.event === "progress" ||
+    record.event === "stage"
+  );
+}
+
+function hasStructuredJsonAnswer(
+  parsed: Record<string, unknown> | undefined,
+): parsed is Record<string, unknown> {
+  return parsed !== undefined && !isTelemetryJsonEvent(parsed);
+}
+
+function resolveFailureMessage(
+  args: string[],
+  code: number,
+  parsed: Record<string, unknown> | undefined,
+  fallback: string,
+  stderr?: string,
+  secret?: string,
+): string {
+  if (hasStructuredJsonAnswer(parsed)) {
+    if (typeof parsed.message === "string") {
+      const message = formatFailureLine(
+        redactByokSecret(parsed.message, secret),
+      );
+      if (message) return message;
+    }
+    // A structured JSON answer owns the outcome even when it omits message;
+    // unrelated stderr warnings must not override it.
+    return fallback;
+  }
+  if (!stderr) return fallback;
+  const { cause } = localmodelsFailure(args, {
+    code,
+    stdout: "",
+    stderr: redactByokSecret(stderr, secret),
+  });
+  if (!cause) return fallback;
+  // Re-apply bare-secret redaction after JSON string decoding in case
+  // stderr carried a JSON-escaped secret inside an error event.
+  return formatFailureLine(redactByokSecret(cause, secret)) ?? fallback;
+}
+
 function endpointFailure(
+  args: string[],
+  exitCode: number,
   parsed: Record<string, unknown> | undefined,
   fallback: string,
   fallbackCode: string,
+  stderr?: string,
+  secret?: string,
 ): Error {
-  const message =
-    typeof parsed?.message === "string" && parsed.message
-      ? parsed.message
-      : fallback;
-  const code = typeof parsed?.code === "string" ? parsed.code : fallbackCode;
+  const message = resolveFailureMessage(
+    args,
+    exitCode,
+    parsed,
+    fallback,
+    stderr,
+    secret,
+  );
+  const code =
+    hasStructuredJsonAnswer(parsed) &&
+    typeof parsed.code === "string" &&
+    parsed.code.trim()
+      ? parsed.code.trim()
+      : fallbackCode;
   return Object.assign(new Error(message), { code });
 }
 
@@ -304,9 +383,10 @@ export async function checkByokEndpoint(
 ): Promise<ByokCheckOutcome> {
   const validated = validateByokConfiguration(config);
   signal.throwIfAborted();
+  const args = ["source", "check", "--config-stdin", "--json"];
   const result = await (dependencies.localmodels ?? runLocalmodels)(
     home,
-    ["source", "check", "--config-stdin", "--json"],
+    args,
     { signal, timeoutMs: 45_000, input: byokStdin(validated) },
   );
   const parsed = parseToolJson(result.stdout);
@@ -317,9 +397,13 @@ export async function checkByokEndpoint(
     typeof parsed.url !== "string"
   )
     throw endpointFailure(
+      args,
+      result.code,
       parsed,
       "Could not verify the BYOK endpoint. Check the URL, API key, model ID and network.",
       "BYOK_CHECK_FAILED",
+      result.code !== 0 ? result.stderr : undefined,
+      validated.apiKey,
     );
   return {
     ok: true,
@@ -343,9 +427,10 @@ export async function listByokModels(
 ): Promise<ByokModelListing> {
   const validated = validateByokEndpoint(endpoint);
   signal.throwIfAborted();
+  const args = ["source", "models", "--config-stdin", "--json"];
   const result = await (dependencies.localmodels ?? runLocalmodels)(
     home,
-    ["source", "models", "--config-stdin", "--json"],
+    args,
     { signal, timeoutMs: 30_000, input: byokStdin(validated) },
   );
   const parsed = parseToolJson(result.stdout);
@@ -356,9 +441,13 @@ export async function listByokModels(
     !Array.isArray(parsed.models)
   )
     throw endpointFailure(
+      args,
+      result.code,
       parsed,
       "Could not list the endpoint's models. Check the URL, API key and network.",
       "BYOK_MODELS_FAILED",
+      result.code !== 0 ? result.stderr : undefined,
+      validated.apiKey,
     );
   const models: ByokModelListing["models"] = [];
   for (const row of parsed.models as unknown[]) {
@@ -595,20 +684,28 @@ async function applySource(
 const SOURCE_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 function sourceApplyFailure(
+  exitCode: number,
   stdout: string,
   message: string,
   code: string,
+  stderr?: string,
+  secret?: string,
 ): InstallOutcome {
-  let detail = message;
-  let detailCode = code;
   const errDoc = lastJsonObject(stdout);
-  if (typeof errDoc?.message === "string" && errDoc.message)
-    detail = errDoc.message;
-  if (
-    typeof errDoc?.code === "string" &&
+  const detail = resolveFailureMessage(
+    ["source", "apply"],
+    exitCode,
+    errDoc,
+    message,
+    stderr,
+    secret,
+  );
+  const detailCode =
+    hasStructuredJsonAnswer(errDoc) &&
+    typeof errDoc.code === "string" &&
     SOURCE_ERROR_CODE_PATTERN.test(errDoc.code)
-  )
-    detailCode = errDoc.code;
+      ? errDoc.code
+      : code;
   return {
     code: 1,
     state: "failed",
@@ -765,9 +862,12 @@ export async function prepareByokRuntime(
   }
   if (result.code !== 0)
     return sourceApplyFailure(
+      result.code,
       result.stdout,
       "BYOK gateway configuration failed. Check the endpoint settings and retry.",
       "BYOK_GATEWAY_FAILED",
+      result.stderr,
+      validated.apiKey,
     );
   options.onEvent({
     kind: "stage",
@@ -813,9 +913,11 @@ export async function applyNativeSource(
   return result.code === 0
     ? undefined
     : sourceApplyFailure(
+        result.code,
         result.stdout,
         "Could not set the model source. Retry setup.",
         "MODEL_SOURCE_FAILED",
+        result.stderr,
       );
 }
 
@@ -959,13 +1061,16 @@ export async function mountSavedByokSource(
     );
     if (result.code !== 0)
       failure = sourceApplyFailure(
+        result.code,
         result.stdout,
         fallback,
         "BYOK_GATEWAY_FAILED",
+        result.stderr,
       );
   } catch (error) {
     options.signal.throwIfAborted();
     failure = sourceApplyFailure(
+      1,
       "",
       error instanceof Error && error.message ? error.message : fallback,
       "BYOK_GATEWAY_FAILED",

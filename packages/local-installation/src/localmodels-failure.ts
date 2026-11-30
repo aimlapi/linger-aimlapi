@@ -1,4 +1,5 @@
 /** Turns a failed localmodels run into a short cause and a redacted log. */
+import { stripVTControlCharacters } from "node:util";
 import { redact } from "./redaction.js";
 
 export interface LocalmodelsFailure {
@@ -64,7 +65,11 @@ export function redactLocalmodelsOutput(text: string): string {
   );
 }
 
-function line(text: string, keepEnd = false): string | undefined {
+/** Redacts, collapses whitespace, and caps a single failure line to 300 chars. */
+export function formatFailureLine(
+  text: string,
+  keepEnd = false,
+): string | undefined {
   const value = redactLocalmodelsOutput(text).replace(/\s+/g, " ").trim();
   if (!value || value.length <= 300) return value || undefined;
   return keepEnd ? `…${value.slice(-299)}` : `${value.slice(0, 299)}…`;
@@ -206,11 +211,13 @@ function extractEvent(value: unknown): ParsedErrorEvent | undefined {
   if (
     (typeof event.schema === "string" &&
       /^localmodels\.[a-z-]+-error\/v1$/.test(event.schema)) ||
-    event.kind === "error"
+    event.kind === "error" ||
+    event.event === "error" ||
+    event.ok === false
   ) {
     return {
       code: text("code"),
-      message: text("message"),
+      message: text("message") ?? text("detail") ?? text("error"),
       reason: text("reason"),
       host: text("host"),
     };
@@ -230,24 +237,40 @@ function errorEvent(text: string): ParsedErrorEvent | undefined {
   return undefined;
 }
 
+function stderrFallbackCause(stderr: string): string | undefined {
+  const lines = stderr
+    .split(/\r?\n/)
+    .map((item) => stripVTControlCharacters(item).trim())
+    .filter(Boolean);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const candidate = lines[index]!;
+    // Skip JSONL progress/stage telemetry and non-error JSON objects;
+    // structured error events were already handled by errorEvent().
+    if (candidate.startsWith("{")) {
+      const parsed = parseJson(candidate);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        continue;
+      }
+    }
+    const stripped = candidate.replace(/^error:\s*/i, "").trim();
+    if (!stripped) continue;
+    // A traceback ends with its cause.
+    return formatFailureLine(stripped);
+  }
+  return undefined;
+}
+
 export function localmodelsFailure(
   args: string[],
   result: { code: number; stdout: string; stderr: string },
 ): LocalmodelsFailure {
   const event = errorEvent(result.stdout) ?? errorEvent(result.stderr);
-  let cause = event?.message ? line(event.message) : undefined;
+  let cause = event?.message ? formatFailureLine(event.message) : undefined;
   if (!cause && event?.reason)
-    cause = line(event.host ? `${event.host}: ${event.reason}` : event.reason);
-  if (!cause) {
-    const tail = result.stderr
-      .split("\n")
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .slice(-3)
-      .join(" ");
-    // A traceback ends with its cause.
-    cause = line(tail, true);
-  }
+    cause = formatFailureLine(
+      event.host ? `${event.host}: ${event.reason}` : event.reason,
+    );
+  if (!cause) cause = stderrFallbackCause(result.stderr);
   // Byte progress repeats thousands of times and says nothing about the cause.
   const stdout = result.stdout
     .split("\n")
