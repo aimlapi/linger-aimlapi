@@ -154,6 +154,7 @@ it("reports each runtime's installed and signed-in state; Pi is never signed in"
       { runtime: "codex", installed: true, signedIn: true, version: "0.50.0" },
       { runtime: "claude", installed: true, signedIn: false },
       { runtime: "pi", installed: true, signedIn: false },
+      { runtime: "antigravity", installed: true, signedIn: true },
     ],
   });
   const failing = vi.fn(async (runtime: string) => {
@@ -165,6 +166,7 @@ it("reports each runtime's installed and signed-in state; Pi is never signed in"
       { runtime: "codex", installed: false, signedIn: false },
       { runtime: "claude", installed: false, signedIn: false, unknown: true },
       { runtime: "pi", installed: false, signedIn: false },
+      { runtime: "antigravity", installed: false, signedIn: false },
     ],
   );
 });

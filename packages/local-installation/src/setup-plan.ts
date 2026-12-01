@@ -20,7 +20,12 @@ import {
 } from "./setup-models.js";
 import { windowsPrivateRefusal } from "./windows-private.js";
 
-export type SetupChoice = "local-models" | "codex" | "claude" | "pi";
+export type SetupChoice =
+  | "local-models"
+  | "codex"
+  | "claude"
+  | "antigravity"
+  | "pi";
 export type RuntimeChoice = Exclude<SetupChoice, "local-models">;
 /**
  * Runtime and model source are separate: local models also run behind a
@@ -250,6 +255,7 @@ export const setupChoices: readonly SetupChoice[] = [
   "codex",
   "claude",
   "pi",
+  "antigravity",
 ];
 /**
  * Combines local-model hardware evaluation from `localmodels setup inspect`
@@ -308,7 +314,8 @@ export async function inspectSetup(
       // Omit includeBundled during setup inspection so non-local machines
       // without Claude or Codex do not recommend bundled Pi.
       probeRuntimes({
-        runtimes: ["codex", "claude", "pi"],
+        runtimes: ["codex", "claude", "pi", "antigravity"],
+        harnessRoot: path.join(targetHome, "runtime", "harness"),
         env: probeEnv,
         daemonExecutable: options.daemonExecutable,
         platform: options.platform,
@@ -512,7 +519,7 @@ export async function inspectSetup(
     // checks and authentication status; localmodels owns hardware and local
     // model eligibility.
     const reportedRuntimes: SetupReport["runtimes"] = (
-      ["codex", "claude", "pi"] as const
+      ["codex", "claude", "pi", "antigravity"] as const
     ).map((choice) => {
       const obs = daemonObservations?.find((item) => item.type === choice);
       const status: DaemonRuntimeStatus = obs?.status ?? "not_installed";

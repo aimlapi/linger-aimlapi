@@ -48,8 +48,8 @@ const localModel = z
   .max(200)
   .regex(/^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+$/, "Invalid model");
 
-const setupRuntime = z.enum(["claude", "codex", "pi"]);
-const signInRuntime = z.enum(["claude", "codex"]);
+const setupRuntime = z.enum(["claude", "codex", "pi", "antigravity"]);
+const signInRuntime = z.enum(["claude", "codex", "antigravity"]);
 
 // A new owner password, as local-account.json and the server take it.
 const ownerPassword = z
@@ -79,7 +79,15 @@ const setupCommand = z.discriminatedUnion("op", [
     .object({
       op: z.literal("local.start"),
       runtime: z
-        .enum(["recommended", "codex", "claude", "pi", "local", "subscription"])
+        .enum([
+          "recommended",
+          "codex",
+          "claude",
+          "pi",
+          "antigravity",
+          "local",
+          "subscription",
+        ])
         .optional(),
       byok: byokConfig.optional(),
       keys: z
@@ -157,7 +165,7 @@ const setupCommand = z.discriminatedUnion("op", [
   z
     .object({
       op: z.literal("local.signin.switch"),
-      runtime: z.enum(["codex", "claude", "pi"]),
+      runtime: z.enum(["codex", "claude", "pi", "antigravity"]),
     })
     .strict(),
   z
