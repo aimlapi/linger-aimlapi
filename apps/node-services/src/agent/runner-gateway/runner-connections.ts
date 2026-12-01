@@ -817,6 +817,12 @@ export class RunnerConnections {
         .receiveModelSourceOutcome(connection, envelope);
       return;
     }
+    if (envelope.type === "executed" && envelope.kind === "runtime_setup") {
+      this.owners
+        .capabilities()
+        .receiveRuntimeSetupOutcome(connection, envelope);
+      return;
+    }
     if (envelope.type === "executed" && envelope.kind === "computer_tool") {
       this.owners.computerTools().receive(connection, envelope);
       return;

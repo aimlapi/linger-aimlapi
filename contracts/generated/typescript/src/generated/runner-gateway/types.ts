@@ -20,6 +20,7 @@ export type AgentToDaemonEnvelope =
   | CapabilityLocalTtsActionExecute
   | CapabilityLocalTtsSynthesizeExecute
   | CapabilityModelSource
+  | CapabilityRuntimeSetup
   | OperationPrepare
   | ProviderPrepare
   | SessionCompact
@@ -243,6 +244,14 @@ export type CapabilityModelSource = LocalSkillCommandIdentity & {
  */
 export type ByokUrlPath = string;
 export type ByokProtocol = "openai-chat" | "openai-responses" | "anthropic";
+export type CapabilityRuntimeSetup = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "runtime_setup";
+  runtime: "codex" | "claude" | "pi" | "antigravity";
+  action: "status" | "install" | "login" | "submit_code" | "cancel";
+  method?: "browser" | "device";
+  code?: string;
+};
 export type OperationPrepare = OperationIdentity & {
   type: "prepare";
   command_id: Id;
@@ -349,6 +358,8 @@ export type DaemonToAgentEnvelope =
   | CapabilityLocalTtsSynthesizeFailed
   | CapabilityModelSourceSucceeded
   | CapabilityModelSourceFailed
+  | CapabilityRuntimeSetupSucceeded
+  | CapabilityRuntimeSetupFailed
   | OperationPrepared
   | ProviderPrepared
   | SessionCompacted
@@ -879,6 +890,22 @@ export type CapabilityModelSourceFailed = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "model_source";
   action: "status" | "test" | "models" | "apply";
+  error: AgentRunnerError;
+  outcome: "failed";
+};
+export type CapabilityRuntimeSetupSucceeded = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "runtime_setup";
+  runtime: "codex" | "claude" | "pi" | "antigravity";
+  action: "status" | "install" | "login" | "submit_code" | "cancel";
+  status: RuntimeSetupStatus;
+  outcome: "succeeded";
+};
+export type CapabilityRuntimeSetupFailed = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "runtime_setup";
+  runtime: "codex" | "claude" | "pi" | "antigravity";
+  action: "status" | "install" | "login" | "submit_code" | "cancel";
   error: AgentRunnerError;
   outcome: "failed";
 };
@@ -2864,6 +2891,26 @@ export interface ByokModelList {
     name?: string;
     context_window?: number;
   }[];
+}
+export interface RuntimeSetupStatus {
+  runtime: "codex" | "claude" | "pi" | "antigravity";
+  phase:
+    | "idle"
+    | "installing"
+    | "installed"
+    | "awaiting_oauth"
+    | "completing"
+    | "ready"
+    | "failed";
+  auth_url?: string;
+  user_code?: string;
+  accepts_code?: boolean;
+  progress?: RuntimeSetupProgress;
+  error?: AgentRunnerError;
+}
+export interface RuntimeSetupProgress {
+  completed: number;
+  total?: number;
 }
 export interface NativeResumeMeasurement {
   duration_ms: NonNegativeInteger;

@@ -31,6 +31,7 @@ import type {
   LocalModel,
   LocalModelsSnapshot,
   ModelSourceStatus,
+  RuntimeSetupStatus,
 } from "@linger/wire-contracts/runner-gateway/types";
 
 export type LocalRuntimeType = "claude" | "codex" | "pi" | "antigravity";
@@ -146,6 +147,10 @@ export const FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION = "0.72.0";
 // handles `runner.local_tts`, `execute:local_tts_action`, and
 // `execute:local_tts_synthesize`.
 export const FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION = "0.73.0";
+
+// The first release that runs `runtime_setup` commands for zero-terminal
+// installation, update, and web OAuth sign-in.
+export const FIRST_RUNTIME_SETUP_COMPUTER_VERSION = "0.74.0";
 
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -279,6 +284,10 @@ export interface LocalComputerManagement {
     readonly testResult?: ByokTestResult;
     readonly modelList?: ByokModelList;
   }>;
+
+  runtimeSetup?(
+    command: LocalRuntimeSetupCommand,
+  ): Promise<LocalRuntimeSetupStatus>;
 
   /** Returns the placed model as the connected Computer reports it. */
   requireLocalPlacement(
@@ -568,6 +577,34 @@ export class LocalModelSourceError extends Error {
   ) {
     super(message);
     this.name = "LocalModelSourceError";
+  }
+}
+
+export type ManagedSetupRuntime = LocalRuntimeType;
+
+export type LocalRuntimeSetupStatus = RuntimeSetupStatus;
+
+/** Installs, updates, signs in to, submits a code for, or cancels a managed runtime setup. */
+export interface LocalRuntimeSetupCommand {
+  readonly tenantId: string;
+  readonly ownerActorId: string;
+  readonly computerId: string;
+  readonly runtime: ManagedSetupRuntime;
+  readonly action: "status" | "install" | "login" | "submit_code" | "cancel";
+  readonly method?: "browser" | "device";
+  readonly code?: string;
+  readonly signal?: AbortSignal;
+}
+
+/** The Computer rejected a runtime setup command or did not answer. */
+export class LocalRuntimeSetupError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = "LocalRuntimeSetupError";
   }
 }
 

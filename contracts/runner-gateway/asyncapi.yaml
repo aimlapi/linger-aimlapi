@@ -22,7 +22,7 @@ info:
     model_invoke), execute and executed (kind session_compact, model_invoke,
     computer_tool, skills_scan, browser_connect, computer_permission,
     local_models, local_speech_action, local_asr_transcribe, local_tts_action,
-    local_tts_synthesize, model_source, debug_history or
+    local_tts_synthesize, model_source, runtime_setup, debug_history or
     cli_credential), agent_runner.state (state ready, removed or failed) and
     operation.input_result (outcome accepted, rejected or closed); the
     Operation family carries operation.start, operation.input, operation.ack,
