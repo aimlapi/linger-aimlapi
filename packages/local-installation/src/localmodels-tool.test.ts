@@ -868,6 +868,166 @@ test("cancels active speech jobs and stops the speech sidecar on quit when speec
     ["speech", "stop", "--base-dir", base, "--json"],
   ]);
 });
+test("cancels active TTS jobs and stops the TTS sidecar on quit when TTS runtime state exists", async () => {
+  const f = await fixture();
+  const ttsStateDir = path.join(f.home, "runtime/localmodels/state/tts");
+  await mkdir(ttsStateDir, { recursive: true });
+  await writeFile(path.join(ttsStateDir, "runtime.json"), '{"running":true}\n');
+  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+  const base = path.join(f.home, "runtime/localmodels/models");
+  const run = vi.fn<typeof runLocalmodels>(async (_home, args) => {
+    if (args[0] === "library" && args[1] === "status") {
+      return libraryStatus([]);
+    }
+    if (args[0] === "tts" && args[1] === "status") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "localmodels.tts-status/v1",
+          runtime: { running: true, state: "loaded" },
+          models: [
+            { id: "qwen3-tts-0.6b-customvoice", state: "downloading" },
+            { id: "kokoro-v1.1-zh", state: "loaded" },
+          ],
+        }),
+        stderr: "",
+      };
+    }
+    return { code: 0, stdout: "{}", stderr: "" };
+  });
+  await stopLocalmodels(
+    f.home,
+    { signal: AbortSignal.timeout(5000), keepController: true },
+    { run, installed: async () => true },
+  );
+  expect(run.mock.calls.map(([, args]) => args)).toEqual([
+    ["library", "status", "--base-dir", base, "--json"],
+    ["tts", "status", "--base-dir", base, "--json"],
+    [
+      "tts",
+      "cancel",
+      "qwen3-tts-0.6b-customvoice",
+      "--base-dir",
+      base,
+      "--json",
+    ],
+    ["tts", "stop", "--base-dir", base, "--json"],
+  ]);
+});
+test("cancels in-flight TTS download job when only a TTS job record exists and skips TTS when idle or absent", async () => {
+  const f = await fixture();
+  const ttsJobsDir = path.join(f.home, "runtime/localmodels/state/tts/jobs");
+  await mkdir(ttsJobsDir, { recursive: true });
+  await writeFile(path.join(ttsJobsDir, "kokoro-v1.1-zh.json"), "{}\n");
+  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+  const base = path.join(f.home, "runtime/localmodels/models");
+  const run = vi.fn<typeof runLocalmodels>(async (_home, args) => {
+    if (args[0] === "library" && args[1] === "status") {
+      return libraryStatus([]);
+    }
+    if (args[0] === "tts" && args[1] === "status") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "localmodels.tts-status/v1",
+          runtime: { running: false, state: "stopped" },
+          models: [{ id: "kokoro-v1.1-zh", state: "downloading" }],
+        }),
+        stderr: "",
+      };
+    }
+    return { code: 0, stdout: "{}", stderr: "" };
+  });
+  await stopLocalmodels(
+    f.home,
+    { signal: AbortSignal.timeout(5000), keepController: true },
+    { run, installed: async () => true },
+  );
+  expect(run.mock.calls.map(([, args]) => args)).toEqual([
+    ["library", "status", "--base-dir", base, "--json"],
+    ["tts", "status", "--base-dir", base, "--json"],
+    ["tts", "cancel", "kokoro-v1.1-zh", "--base-dir", base, "--json"],
+  ]);
+
+  // Removing the active job file leaves only passive TTS state; quit skips tts status.
+  await rm(path.join(ttsJobsDir, "kokoro-v1.1-zh.json"));
+  await writeFile(
+    path.join(f.home, "runtime/localmodels/state/tts/config.json"),
+    "{}\n",
+  );
+  run.mockClear();
+  await stopLocalmodels(
+    f.home,
+    { signal: AbortSignal.timeout(5000), keepController: true },
+    { run, installed: async () => true },
+  );
+  expect(run.mock.calls.map(([, args]) => args)).toEqual([
+    ["library", "status", "--base-dir", base, "--json"],
+  ]);
+});
+test("treats unsupported tts subcommand on older localmodels kits as a non-fatal no-op on quit", async () => {
+  const f = await fixture();
+  const ttsStateDir = path.join(f.home, "runtime/localmodels/state/tts");
+  await mkdir(ttsStateDir, { recursive: true });
+  await writeFile(path.join(ttsStateDir, "runtime.json"), '{"running":true}\n');
+  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+  const base = path.join(f.home, "runtime/localmodels/models");
+  const logs: string[] = [];
+  const run = vi.fn<typeof runLocalmodels>(async (_home, args) => {
+    if (args[0] === "library" && args[1] === "status") {
+      return libraryStatus([]);
+    }
+    if (args[0] === "tts" && args[1] === "status") {
+      return {
+        code: 2,
+        stdout: "",
+        stderr: "error: argument command: invalid choice: 'tts'",
+      };
+    }
+    return { code: 0, stdout: "{}", stderr: "" };
+  });
+  await expect(
+    stopLocalmodels(
+      f.home,
+      {
+        signal: AbortSignal.timeout(5000),
+        keepController: true,
+        log: (message) => logs.push(message),
+      },
+      { run, installed: async () => true },
+    ),
+  ).resolves.toBeUndefined();
+  expect(run.mock.calls.map(([, args]) => args)).toEqual([
+    ["library", "status", "--base-dir", base, "--json"],
+    ["tts", "status", "--base-dir", base, "--json"],
+  ]);
+  expect(
+    logs.some((line) => line.includes("Skipping localmodels tts stop")),
+  ).toBe(true);
+});
+test("unloads mixed-case and colon-less model IDs during stopLocalmodels", async () => {
+  const f = await fixture();
+  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+  const run = vi.fn<typeof runLocalmodels>(async (_home, args) =>
+    args[1] === "status"
+      ? libraryStatus([
+          { id: "Qwen3-4B:Q4_K_M", state: "loaded" },
+          { id: "CustomLocalModel", state: "loaded" },
+          { id: "--evil-flag", state: "loaded" },
+        ])
+      : { code: 0, stdout: "{}", stderr: "" },
+  );
+  await stopLocalmodels(
+    f.home,
+    { signal: AbortSignal.timeout(5000), keepController: true },
+    { run, installed: async () => true },
+  );
+  expect(run.mock.calls.map(([, args]) => args.slice(0, 3))).toEqual([
+    ["library", "status", "--base-dir"],
+    ["library", "unload", "Qwen3-4B:Q4_K_M"],
+    ["library", "unload", "CustomLocalModel"],
+  ]);
+});
 test("reports library status or unload failures during stop", async () => {
   const f = await fixture();
   const unloadFailed = vi.fn<typeof runLocalmodels>(async (_home, args) =>
