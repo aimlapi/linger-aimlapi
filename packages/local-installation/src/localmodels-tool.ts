@@ -31,6 +31,10 @@ import {
 import type { InstallerEvent, ProgressSubject } from "./events.js";
 import { renameRetrying } from "./fs-retry.js";
 import {
+  redactLocalmodelsOutput,
+  sliceSafeStderrTail,
+} from "./localmodels-failure.js";
+import {
   ensureStableBundledPi,
   resolveBundledPi,
   withBundledPiPath,
@@ -1368,9 +1372,13 @@ export async function prefetchLocalmodelsBifrost(
   }
   options.signal?.throwIfAborted();
   if (result.code !== 0) {
+    const detail = redactLocalmodelsOutput(sliceSafeStderrTail(result.stderr))
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(-500);
     return {
       ok: false,
-      message: result.stderr.trim().slice(-500) || `exit ${result.code}`,
+      message: detail || `exit ${result.code}`,
     };
   }
   const lastLine = result.stdout

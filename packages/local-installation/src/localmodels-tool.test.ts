@@ -2466,6 +2466,47 @@ test("prefetchLocalmodelsBifrost reports cached hits, unsupported targets, and n
     },
   );
   expect(failed).toEqual({ ok: false, message: "network unreachable" });
+
+  const secretFailed = await prefetchLocalmodelsBifrost(
+    f.home,
+    {},
+    {
+      ensureTool,
+      run: async () => ({
+        code: 1,
+        stdout: "",
+        stderr:
+          "\u001b[31mfailed\u001b[0m with Authorization: Bearer sk-secret123 https://u:pw@host.invalid/p?api_key=xyz\n",
+      }),
+    },
+  );
+  expect(secretFailed.ok).toBe(false);
+  expect(secretFailed.message).not.toContain("sk-secret123");
+  expect(secretFailed.message).not.toContain("u:pw");
+  expect(secretFailed.message).not.toContain("xyz");
+  expect(secretFailed.message).not.toContain("\u001b");
+
+  // Huge (>200 KiB) hyphen-heavy stderr is bounded and redacted in linear time.
+  const hugeHyphenStderr = `${"a-".repeat(120_000)}\nfailed with Basic dXNlcjpwYXNz and ApiKey mnopqrstuvwx\n`;
+  const started = performance.now();
+  const hugeFailed = await prefetchLocalmodelsBifrost(
+    f.home,
+    {},
+    {
+      ensureTool,
+      run: async () => ({
+        code: 1,
+        stdout: "",
+        stderr: hugeHyphenStderr,
+      }),
+    },
+  );
+  expect(performance.now() - started).toBeLessThan(100);
+  expect(hugeFailed.ok).toBe(false);
+  expect(hugeFailed.message).not.toContain("dXNlcjpwYXNz");
+  expect(hugeFailed.message).not.toContain("mnopqrstuvwx");
+  expect(hugeFailed.message).toContain("Basic [REDACTED]");
+  expect(hugeFailed.message).toContain("ApiKey [REDACTED]");
 });
 
 test("prefetchLocalmodelsBifrost propagates AbortSignal cancellation", async () => {

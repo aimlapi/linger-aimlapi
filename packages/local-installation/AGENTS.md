@@ -349,13 +349,19 @@ local model stack stopped while `model-source.json` names `byok` or
 `subscription` (omitting `--main-plan` from `prepareFoundationServices`, and
 keeping the active BYOK or subscription runtime for `prepareModelGateway`).
 The installer reads `model-source.json` (`readByokEnvironment`) but never
-writes it. When `localmodels source` commands (`checkByokEndpoint`,
-`listByokModels`, `prepareByokRuntime`, `applyNativeSource`,
-`mountSavedByokSource`) fail without a structured JSON answer on stdout, they
-preserve a redacted single-line diagnostic from stderr (skipping JSONL
-progress/stage lines and non-error JSON objects, and redacting submitted BYOK
-API keys and credentials) rather than replacing it with a generic fallback; a
-structured JSON answer on stdout always takes precedence over stderr. When a
+writes it. Across `checkByokEndpoint`, `listByokModels`, `prepareByokRuntime`,
+`applyNativeSource`, and `mountSavedByokSource`, structured JSON errors on
+stdout (`message` / `error` / `detail`, ignoring trailing `progress`/`stage`
+telemetry and preserving explicit structured error codes) always take
+precedence over `stderr`; when stdout carries no structured error,
+`byok-source.ts` delegates to the shared bounded, control-stripped,
+secret-redacted stderr parser in `localmodels-failure.ts` (skipping Python
+warnings, debug lines, JSONL progress/stage lines, non-error JSON objects, and
+noise-only status lines, picking the terminal error of tracebacks, and
+redacting raw/URL-encoded/JSON-escaped submitted BYOK API keys and
+credentials), normalizing fail-closed runtime-state ownership refusals to
+`LOCALMODELS_STATE_OWNER_UNSAFE` with actionable recovery guidance while
+preserving the underlying cause. When a
 deployed local-model stack's binding reports a stopped
 service or gateway (`deployment-unavailable` or `gateway-unavailable`) and its
 saved plan inputs still match, `prepareLocalModels` starts the installed stack

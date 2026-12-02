@@ -4,8 +4,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   checkByokEndpoint,
+  extractByokStderrFailure,
   isAllowedByokUrl,
   listByokModels,
+  LOCALMODELS_STATE_OWNER_UNSAFE,
   prepareByokNativeRuntime,
   prepareByokRuntime,
   applyNativeSource,
@@ -1306,18 +1308,41 @@ describe("BYOK and model-source stderr diagnostics", () => {
     protocol: "openai-chat" as const,
   };
 
-  it("preserves plain-text stderr from listByokModels when stdout has no JSON", async () => {
-    await expect(
-      listByokModels(await makeHome(), endpoint, new AbortController().signal, {
+  it("preserves plain-text stderr from listByokModels and normalizes runtime-state owner refusals", async () => {
+    const ownerErr = await listByokModels(
+      await makeHome(),
+      endpoint,
+      new AbortController().signal,
+      {
         localmodels: vi.fn(async () => ({
           code: 1,
           stdout: "",
           stderr: "error: Runtime state has a foreign or unreadable owner\n",
         })),
+      },
+    ).catch((error: Error & { code?: string }) => error);
+    expect(ownerErr).toBeInstanceOf(Error);
+    expect((ownerErr as Error & { code?: string }).code).toBe(
+      LOCALMODELS_STATE_OWNER_UNSAFE,
+    );
+    expect((ownerErr as Error).message).toContain(
+      "Runtime state has a foreign or unreadable owner.",
+    );
+    expect((ownerErr as Error).message).toMatch(/ownership/i);
+    expect((ownerErr as Error).message).toMatch(/Administrator/i);
+
+    await expect(
+      listByokModels(await makeHome(), endpoint, new AbortController().signal, {
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: "",
+          stderr:
+            "error: Existing runtime state must already have a private DACL\n",
+        })),
       }),
     ).rejects.toMatchObject({
       code: "BYOK_MODELS_FAILED",
-      message: "Runtime state has a foreign or unreadable owner",
+      message: "Existing runtime state must already have a private DACL",
     });
   });
 
@@ -1471,24 +1496,27 @@ describe("BYOK and model-source stderr diagnostics", () => {
       modelId: "deepseek-chat",
     };
 
-    await expect(
-      checkByokEndpoint(
-        await makeHome(),
-        config,
-        new AbortController().signal,
-        {
-          localmodels: vi.fn(async () => ({
-            code: 1,
-            stdout: "",
-            stderr:
-              "\u001b[31merror:\u001b[0m Runtime state has a foreign or unreadable owner\r\n",
-          })),
-        },
-      ),
-    ).rejects.toMatchObject({
-      code: "BYOK_CHECK_FAILED",
-      message: "Runtime state has a foreign or unreadable owner",
-    });
+    const checkOwnerErr = await checkByokEndpoint(
+      await makeHome(),
+      config,
+      new AbortController().signal,
+      {
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: "",
+          stderr:
+            "\u001b[31merror:\u001b[0m Runtime state has a foreign or unreadable owner\r\n",
+        })),
+      },
+    ).catch((error: Error & { code?: string }) => error);
+    expect(checkOwnerErr).toBeInstanceOf(Error);
+    expect((checkOwnerErr as Error & { code?: string }).code).toBe(
+      LOCALMODELS_STATE_OWNER_UNSAFE,
+    );
+    expect((checkOwnerErr as Error).message).toContain(
+      "Runtime state has a foreign or unreadable owner.",
+    );
+    expect((checkOwnerErr as Error).message).toMatch(/ownership/i);
 
     const longErr = await checkByokEndpoint(
       await makeHome(),
@@ -1557,12 +1585,15 @@ describe("BYOK and model-source stderr diagnostics", () => {
         })),
       },
     );
-    expect(ownershipFailure).toEqual({
+    expect(ownershipFailure).toMatchObject({
       code: 1,
       state: "failed",
-      message: "Runtime state has a foreign or unreadable owner",
-      details: { code: "BYOK_GATEWAY_FAILED" },
+      details: { code: LOCALMODELS_STATE_OWNER_UNSAFE },
     });
+    expect(ownershipFailure.message).toContain(
+      "Runtime state has a foreign or unreadable owner.",
+    );
+    expect(ownershipFailure.message).toMatch(/ownership/i);
 
     const redactedFailure = await prepareByokRuntime(
       config,
@@ -1651,12 +1682,15 @@ describe("BYOK and model-source stderr diagnostics", () => {
         })),
       },
     );
-    expect(nativeOutcome).toEqual({
+    expect(nativeOutcome).toMatchObject({
       code: 1,
       state: "failed",
-      message: "Runtime state has a foreign or unreadable owner",
-      details: { code: "MODEL_SOURCE_FAILED" },
+      details: { code: LOCALMODELS_STATE_OWNER_UNSAFE },
     });
+    expect(nativeOutcome?.message).toContain(
+      "Runtime state has a foreign or unreadable owner.",
+    );
+    expect(nativeOutcome?.message).toMatch(/ownership/i);
 
     const nativeStructured = await applyNativeSource(
       await makeHome(),
@@ -1696,11 +1730,11 @@ describe("BYOK and model-source stderr diagnostics", () => {
         })),
       },
     );
-    expect(restoreFailure).toEqual({
-      code: "BYOK_GATEWAY_FAILED",
-      message:
-        "Runtime state has a foreign or unreadable owner: Bearer [REDACTED]",
-    });
+    expect(restoreFailure?.code).toBe(LOCALMODELS_STATE_OWNER_UNSAFE);
+    expect(restoreFailure?.message).toContain(
+      "Runtime state has a foreign or unreadable owner: Bearer [REDACTED].",
+    );
+    expect(restoreFailure?.message).toMatch(/ownership/i);
     const logText = events.map((event) => event.message).join("\n");
     expect(logText).toContain(
       "Runtime state has a foreign or unreadable owner",
@@ -1709,32 +1743,35 @@ describe("BYOK and model-source stderr diagnostics", () => {
   });
 
   it("extracts redacted messages from Python tracebacks, stderr error JSON, and structured stdout messages", async () => {
-    await expect(
-      checkByokEndpoint(
-        await makeHome(),
-        {
-          ...endpoint,
-          apiKey: "opaque-trace-secret-789",
-          modelId: "deepseek-chat",
-        },
-        new AbortController().signal,
-        {
-          localmodels: vi.fn(async () => ({
-            code: 1,
-            stdout: "",
-            stderr: [
-              "Traceback (most recent call last):",
-              '  File "runtime_windows_acl.py", line 201, in verify_owner',
-              '    raise RuntimeError("Runtime state has a foreign or unreadable owner")',
-              "RuntimeError: Runtime state has a foreign or unreadable owner",
-            ].join("\n"),
-          })),
-        },
-      ),
-    ).rejects.toMatchObject({
-      code: "BYOK_CHECK_FAILED",
-      message: "RuntimeError: Runtime state has a foreign or unreadable owner",
-    });
+    const traceErr = await checkByokEndpoint(
+      await makeHome(),
+      {
+        ...endpoint,
+        apiKey: "opaque-trace-secret-789",
+        modelId: "deepseek-chat",
+      },
+      new AbortController().signal,
+      {
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: "",
+          stderr: [
+            "Traceback (most recent call last):",
+            '  File "runtime_windows_acl.py", line 201, in verify_owner',
+            '    raise RuntimeError("Runtime state has a foreign or unreadable owner")',
+            "RuntimeError: Runtime state has a foreign or unreadable owner",
+          ].join("\n"),
+        })),
+      },
+    ).catch((error: Error & { code?: string }) => error);
+    expect(traceErr).toBeInstanceOf(Error);
+    expect((traceErr as Error & { code?: string }).code).toBe(
+      LOCALMODELS_STATE_OWNER_UNSAFE,
+    );
+    expect((traceErr as Error).message).toContain(
+      "RuntimeError: Runtime state has a foreign or unreadable owner.",
+    );
+    expect((traceErr as Error).message).toMatch(/ownership/i);
 
     await expect(
       listByokModels(
@@ -1801,5 +1838,333 @@ describe("BYOK and model-source stderr diagnostics", () => {
       code: "BYOK_MODELS_FAILED",
       message: "Rejected [REDACTED] by state guard",
     });
+
+    // JSON-escaped secret straddling the 300-char cap must be redacted before
+    // truncation so no secret prefix can leak.
+    const quotedBackslashKey = 'opaque-\\"quoted\\"-secret-999';
+    const boundaryErr = await listByokModels(
+      await makeHome(),
+      { ...endpoint, apiKey: quotedBackslashKey },
+      new AbortController().signal,
+      {
+        localmodels: vi.fn(async () => ({
+          code: 1,
+          stdout: "",
+          stderr: `${JSON.stringify({
+            kind: "error",
+            message: `${"p".repeat(288)} ${quotedBackslashKey} trailing`,
+          })}\n`,
+        })),
+      },
+    ).catch((error: Error) => error);
+    expect(boundaryErr).toBeInstanceOf(Error);
+    expect((boundaryErr as Error).message.length).toBeLessThanOrEqual(300);
+    expect((boundaryErr as Error).message).not.toContain("opaque-");
+    expect((boundaryErr as Error).message).not.toContain("quoted");
+    expect((boundaryErr as Error).message).toContain("[REDACTED]");
+  });
+
+  it("handles structured stdout error/detail fields, trailing stage JSONL, 200-line/chained tracebacks, noise-only stderr, >32 KiB head/middle/tail errors, surrogates, and linear-time redaction", async () => {
+    const home = await makeHome();
+    const config = {
+      ...endpoint,
+      apiKey: "opaque-user-byok-secret-9876",
+      modelId: "gpt-4o",
+      runtime: "pi" as const,
+    };
+
+    // Structured JSON stdout error/nested error/detail win over noisy stderr.
+    const noisyStderr = [
+      "/opt/python/lib/urllib3/__init__.py:35: NotOpenSSLWarning: OpenSSL 1.1.1+ required",
+      "  warnings.warn('old openssl')",
+      "DEBUG: probing endpoint",
+      "error: Runtime state has a foreign or unreadable owner",
+      "",
+    ].join("\n");
+    await expect(
+      checkByokEndpoint(home, config, new AbortController().signal, {
+        localmodels: async () => ({
+          code: 1,
+          stdout: JSON.stringify({
+            ok: false,
+            code: "BYOK_NOT_FOUND",
+            error: "Model gpt-4o was not found on endpoint.",
+          }),
+          stderr: noisyStderr,
+        }),
+      }),
+    ).rejects.toMatchObject({
+      code: "BYOK_NOT_FOUND",
+      message: "Model gpt-4o was not found on endpoint.",
+    });
+
+    await expect(
+      listByokModels(home, endpoint, new AbortController().signal, {
+        localmodels: async () => ({
+          code: 1,
+          stdout: JSON.stringify({
+            ok: false,
+            error: { message: "Nested upstream message." },
+          }),
+          stderr: "",
+        }),
+      }),
+    ).rejects.toMatchObject({
+      code: "BYOK_MODELS_FAILED",
+      message: "Nested upstream message.",
+    });
+
+    // Structured JSON error on stdout wins even when followed by trailing stage JSONL.
+    const stdoutWithTrailingStage = [
+      JSON.stringify({
+        ok: false,
+        code: "BYOK_AUTH_FAILED",
+        message: "API key rejected by upstream.",
+      }),
+      JSON.stringify({
+        kind: "stage",
+        stage: "cleanup",
+        state: "finished",
+      }),
+      "",
+    ].join("\n");
+    await expect(
+      listByokModels(home, endpoint, new AbortController().signal, {
+        localmodels: async () => ({
+          code: 1,
+          stdout: stdoutWithTrailingStage,
+          stderr: "",
+        }),
+      }),
+    ).rejects.toMatchObject({
+      code: "BYOK_AUTH_FAILED",
+      message: "API key rejected by upstream.",
+    });
+
+    const applyTrailingStage = await prepareByokRuntime(
+      config,
+      { home, signal: new AbortController().signal, onEvent: () => {} },
+      {
+        prepareNative: async () => ({ code: 0, state: "ready", message: "ok" }),
+        localmodels: async () => ({
+          code: 1,
+          stdout: stdoutWithTrailingStage,
+          stderr: "",
+        }),
+      },
+    );
+    expect(applyTrailingStage).toMatchObject({
+      code: 1,
+      state: "failed",
+      message: "API key rejected by upstream.",
+      details: { code: "BYOK_AUTH_FAILED" },
+    });
+
+    // Structured JSON owner refusal without explicit code normalizes to LOCALMODELS_STATE_OWNER_UNSAFE.
+    const structuredOwnerErr = await listByokModels(
+      home,
+      endpoint,
+      new AbortController().signal,
+      {
+        localmodels: async () => ({
+          code: 1,
+          stdout: JSON.stringify({
+            ok: false,
+            message: "Runtime state has a foreign or unreadable owner",
+          }),
+          stderr: "",
+        }),
+      },
+    ).catch((failure: Error & { code?: string }) => failure);
+    expect((structuredOwnerErr as Error & { code?: string }).code).toBe(
+      LOCALMODELS_STATE_OWNER_UNSAFE,
+    );
+    expect((structuredOwnerErr as Error).message).toContain(
+      "Runtime state has a foreign or unreadable owner.",
+    );
+    expect((structuredOwnerErr as Error).message).toMatch(/ownership/i);
+
+    // 200-line Python traceback + trailing benign status line picks the terminal exception.
+    const frames = Array.from(
+      { length: 200 },
+      (_, idx) =>
+        `  File "/opt/localmodels/frame_${idx}.py", line ${idx + 10}, in step_${idx}\n    call_next_${idx}()\n    ^^^^^^^^^^^^`,
+    ).join("\n");
+    const tracebackErr = await listByokModels(
+      home,
+      endpoint,
+      new AbortController().signal,
+      {
+        localmodels: async () => ({
+          code: 1,
+          stdout:
+            '{"kind":"stage","stage":"gateway","state":"starting","message":"Starting..."}\n',
+          stderr: [
+            '{"kind":"stage","stage":"download","state":"connecting","host":"example.com"}',
+            "/opt/python/lib/warnings.py:109: DeprecationWarning: deprecated helper",
+            "  warnings.warn('deprecated helper')",
+            "Traceback (most recent call last):",
+            frames,
+            "PermissionError: Cannot open local runtime lock file",
+            "startup line that is harmless",
+            "",
+          ].join("\n"),
+        }),
+      },
+    ).catch((failure: Error & { code?: string }) => failure);
+    expect((tracebackErr as Error & { code?: string }).code).toBe(
+      "BYOK_MODELS_FAILED",
+    );
+    expect((tracebackErr as Error).message).toBe(
+      "PermissionError: Cannot open local runtime lock file",
+    );
+
+    // Warning-only and benign noise-only stderr fall back cleanly to the generic message.
+    for (const benignStderr of [
+      "/opt/python/lib/warnings.py:10: DeprecationWarning: noisy\n  warnings.warn('noisy')\n",
+      "starting up\nready\n",
+    ]) {
+      await expect(
+        checkByokEndpoint(home, config, new AbortController().signal, {
+          localmodels: async () => ({
+            code: 1,
+            stdout: "",
+            stderr: benignStderr,
+          }),
+        }),
+      ).rejects.toMatchObject({
+        code: "BYOK_CHECK_FAILED",
+        message:
+          "Could not verify the BYOK endpoint. Check the URL, API key, model ID and network.",
+      });
+    }
+
+    // Head-anchored, middle-anchored, and single-line >32 KiB errors preserve real diagnostics.
+    const headErr = await listByokModels(
+      home,
+      endpoint,
+      new AbortController().signal,
+      {
+        localmodels: async () => ({
+          code: 1,
+          stdout: "",
+          stderr: `error: Runtime state has a foreign or unreadable owner\n${"starting step...\n".repeat(3_500)}`,
+        }),
+      },
+    ).catch((failure: Error & { code?: string }) => failure);
+    expect((headErr as Error & { code?: string }).code).toBe(
+      LOCALMODELS_STATE_OWNER_UNSAFE,
+    );
+    expect((headErr as Error).message).toContain(
+      "Runtime state has a foreign or unreadable owner",
+    );
+
+    const middleErr = await listByokModels(
+      home,
+      endpoint,
+      new AbortController().signal,
+      {
+        localmodels: async () => ({
+          code: 1,
+          stdout: "",
+          stderr: `${"starting step...\n".repeat(2_000)}error: Runtime state has a foreign or unreadable owner\n${"starting step...\n".repeat(3_500)}`,
+        }),
+      },
+    ).catch((failure: Error & { code?: string }) => failure);
+    expect((middleErr as Error & { code?: string }).code).toBe(
+      LOCALMODELS_STATE_OWNER_UNSAFE,
+    );
+    expect((middleErr as Error).message).toContain(
+      "Runtime state has a foreign or unreadable owner",
+    );
+
+    const headSingleErr = await listByokModels(
+      home,
+      endpoint,
+      new AbortController().signal,
+      {
+        localmodels: async () => ({
+          code: 1,
+          stdout: "",
+          stderr: `error: Runtime state has a foreign or unreadable owner ${"Z".repeat(40_000)}`,
+        }),
+      },
+    ).catch((failure: Error & { code?: string }) => failure);
+    expect((headSingleErr as Error & { code?: string }).code).toBe(
+      LOCALMODELS_STATE_OWNER_UNSAFE,
+    );
+    expect((headSingleErr as Error).message).not.toContain("ZZZZZZZZZZ");
+
+    const tailSingleErr = await checkByokEndpoint(
+      home,
+      config,
+      new AbortController().signal,
+      {
+        localmodels: async () => ({
+          code: 1,
+          stdout: "",
+          stderr: `${"y".repeat(40_000)} RuntimeError: TLS certificate store unavailable`,
+        }),
+      },
+    ).catch((failure: Error) => failure);
+    expect((tailSingleErr as Error).message).toBe(
+      "RuntimeError: TLS certificate store unavailable",
+    );
+
+    // Bare Basic/ApiKey redaction, ANSI/C1 stripping, UTF-16 surrogates, and linear-time scan.
+    const ansiErr = await listByokModels(
+      home,
+      endpoint,
+      new AbortController().signal,
+      {
+        localmodels: async () => ({
+          code: 1,
+          stdout: "",
+          stderr:
+            "\u001b[31merror:\u001b[0m \u0007Bad\u0000 state\u001b]0;window-title\u0007\u009b31m file\n",
+        }),
+      },
+    ).catch((failure: Error) => failure);
+    expect((ansiErr as Error).message).toBe("Bad state file");
+
+    const bareErr = await checkByokEndpoint(
+      home,
+      config,
+      new AbortController().signal,
+      {
+        localmodels: async () => ({
+          code: 1,
+          stdout: "",
+          stderr:
+            "error: basic check failed with Basic dXNlcjpwYXNz. and ApiKey mnopqrstuvwx\n",
+        }),
+      },
+    ).catch((failure: Error) => failure);
+    expect((bareErr as Error).message).toContain("basic check failed");
+    expect((bareErr as Error).message).not.toContain("dXNlcjpwYXNz");
+    expect((bareErr as Error).message).not.toContain("mnopqrstuvwx");
+    expect((bareErr as Error).message).toContain("Basic [REDACTED].");
+    expect((bareErr as Error).message).toContain("ApiKey [REDACTED]");
+
+    const emojiErr = await checkByokEndpoint(
+      home,
+      config,
+      new AbortController().signal,
+      {
+        localmodels: async () => ({
+          code: 1,
+          stdout: "",
+          stderr: `x${"🚀".repeat(20_000)}\nerror: 🚀 runtime state check failed\n`,
+        }),
+      },
+    ).catch((failure: Error) => failure);
+    expect((emojiErr as Error).message).toBe("🚀 runtime state check failed");
+    expect((emojiErr as Error).message).not.toMatch(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+    );
+
+    const started = performance.now();
+    expect(extractByokStderrFailure("a-".repeat(16_384))).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(100);
   });
 });
