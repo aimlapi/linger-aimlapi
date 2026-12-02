@@ -22,6 +22,7 @@ import type {
   LocalTtsSynthesizeCommand,
   LocalTtsSynthesizeResult,
 } from "./runner-local-tts.js";
+import type { LocalComputerLiveModelTelemetry } from "./model-telemetry-aggregator.js";
 import type {
   LocalSystemTelemetrySnapshotEnvelope,
   LocalSystemTelemetrySubscription,
@@ -297,6 +298,12 @@ export interface LocalComputerManagement {
   subscribeSystemTelemetry?(
     target: LocalSystemTelemetryTarget,
   ): Promise<LocalSystemTelemetrySubscription>;
+
+  readLocalComputerModelTelemetry?(command: {
+    readonly tenantId: string;
+    readonly ownerActorId: string;
+    readonly computerId: string;
+  }): LocalComputerLiveModelTelemetry;
 
   /** Returns the placed model as the connected Computer reports it. */
   requireLocalPlacement(
