@@ -187,7 +187,9 @@ take precedence.
   Computer 0.74.0 or later (`FIRST_RUNTIME_SETUP_COMPUTER_VERSION`), because an
   older Computer rejects unknown command kinds and closes the connection.
   `submit_code` OAuth codes stay inside the transient request and envelope and
-  are never logged, stored, or echoed back.
+  are never logged, stored, or echoed back. `runner.welcome` also advertises
+  `runtime_available_version` so Daemons can publish `available_version` on
+  `RuntimeDiagnostic` rows after welcome without breaking older Agent Services.
 - Runtime stop-hook bridging (`stop_hook` on `provider.prepare`,
   `operation.prepare`, and `operation.start`) goes only to Computer 0.57.0 or
   later (`FIRST_STOP_HOOK_COMPUTER_VERSION`), because an older Computer rejects

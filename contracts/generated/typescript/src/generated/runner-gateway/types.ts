@@ -50,6 +50,7 @@ export type ServiceFeature =
   | "runtime_failure_detail"
   | "operation_background_wait"
   | "dynamic_reasoning_efforts"
+  | "runtime_available_version"
   | "antigravity_history"
   | "antigravity_usage_provider"
   | "pi_usage_provider"
@@ -248,7 +249,7 @@ export type CapabilityRuntimeSetup = LocalSkillCommandIdentity & {
   type: "execute";
   kind: "runtime_setup";
   runtime: "codex" | "claude" | "pi" | "antigravity";
-  action: "status" | "install" | "login" | "submit_code" | "cancel";
+  action: "status" | "install" | "update" | "login" | "submit_code" | "cancel";
   method?: "browser" | "device";
   code?: string;
 };
@@ -897,7 +898,7 @@ export type CapabilityRuntimeSetupSucceeded = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "runtime_setup";
   runtime: "codex" | "claude" | "pi" | "antigravity";
-  action: "status" | "install" | "login" | "submit_code" | "cancel";
+  action: "status" | "install" | "update" | "login" | "submit_code" | "cancel";
   status: RuntimeSetupStatus;
   outcome: "succeeded";
 };
@@ -905,7 +906,7 @@ export type CapabilityRuntimeSetupFailed = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "runtime_setup";
   runtime: "codex" | "claude" | "pi" | "antigravity";
-  action: "status" | "install" | "login" | "submit_code" | "cancel";
+  action: "status" | "install" | "update" | "login" | "submit_code" | "cancel";
   error: AgentRunnerError;
   outcome: "failed";
 };
@@ -1606,6 +1607,7 @@ export interface RuntimeDiagnostic {
   protocol: "app-server" | "stream-json" | "rpc" | "acp";
   checked_at: Timestamp;
   version?: string;
+  available_version?: string;
   /**
    * @maxItems 100
    */
