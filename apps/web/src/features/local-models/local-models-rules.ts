@@ -3,6 +3,7 @@ import { isInkling2MiniModelId } from "@linger/service-kit/featured-models";
 import type { Translate } from "@/i18n/language";
 import { formatBytes } from "@/lib/format-bytes";
 
+import { isAcceleratedEngine } from "./local-model-engine";
 import { architectureCopy } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 import type {
@@ -273,7 +274,8 @@ export function buildModelGroups(
     entries.map((entry) => entry.model.engine).filter(Boolean),
   );
   const showEngineBadge =
-    engines.size > 1 || engines.has("polystrata") || engines.has("strata");
+    engines.size > 1 ||
+    [...engines].some((engine) => isAcceleratedEngine(engine));
 
   const grouped = new Map<string, ModelEntry[]>();
   for (const entry of entries) {

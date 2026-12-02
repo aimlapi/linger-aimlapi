@@ -6390,8 +6390,24 @@
                 free: size(priced.diskFreeBytes ?? 0),
               })
             : t("modelCantPlan");
-      // The subline: who makes it.
-      const cardSub = (option) => option.publisher ?? "";
+      const engineBadgeName = (engine) =>
+        engine === "polystrata"
+          ? "PolyStrata"
+          : engine === "strata"
+            ? "Strata"
+            : engine === "llama.cpp"
+              ? "llama.cpp"
+              : "";
+      const hasMultipleEngines = (options) =>
+        new Set(options.map((o) => o.engine).filter(Boolean)).size > 1;
+      // The subline: who makes it, plus the engine when multiple engines exist.
+      const cardSub = (option, showEngine = false) =>
+        [
+          option.publisher ?? "",
+          showEngine ? engineBadgeName(option.engine) : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
       // Sets a text only when it changed, so a cross-fade is not restarted.
       const setText = (el, text) => {
         if (el.textContent !== text) el.textContent = text;
@@ -6418,11 +6434,14 @@
           pending ? "" : option ? option.name : t("localNotAvailable"),
         );
         $("local-model-name").title = !pending && option ? option.name : "";
-        setText(
-          $("local-model-sub"),
-          pending ? t("checkingComputer") : option ? cardSub(option) : "",
-        );
-        $("local-model-sub").title = !pending && option ? cardSub(option) : "";
+        const showCardEngine = hasMultipleEngines(options);
+        const subText = pending
+          ? t("checkingComputer")
+          : option
+            ? cardSub(option, showCardEngine)
+            : "";
+        setText($("local-model-sub"), subText);
+        $("local-model-sub").title = !pending && option ? subText : "";
         $("local-model-sub").hidden = !$("local-model-sub").textContent;
         const icon = $("local-model-icon");
         const brand = modelBrand(pending ? undefined : option);
@@ -6516,6 +6535,7 @@
         const list = $("model-list");
         if (key !== pickerKey) {
           pickerKey = key;
+          const showEngineChip = hasMultipleEngines(options);
           const fastest = Math.max(
             1,
             ...options.filter((o) => o.fits).map((o) => o.decodeTokS ?? 0),
@@ -6529,8 +6549,18 @@
           list.innerHTML = ordered
             .map((option) => {
               const brand = modelBrand(option);
+              const engineName = showEngineChip
+                ? engineBadgeName(option.engine)
+                : "";
               const chips = [
                 `<span class="mc">${esc(size(option.downloadBytes))}</span>`,
+                engineName
+                  ? `<span class="mc" data-kind="engine" data-engine="${esc(option.engine)}"${
+                      option.engineLabel
+                        ? ` title="${esc(option.engineLabel)}"`
+                        : ""
+                    }>${esc(engineName)}</span>`
+                  : "",
                 option.recommended
                   ? `<span class="mc" data-kind="best">${esc(t("bestFit"))}</span>`
                   : "",

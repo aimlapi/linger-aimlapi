@@ -11280,6 +11280,31 @@ describe("LocalServerModule setup sources", () => {
         { ...row, sourceOrg: 7 },
       ]).map((option) => option.sourceOrg),
     ).toEqual(["inclusionai", undefined, undefined, undefined]);
+    expect(
+      setupModelOptions([
+        {
+          ...row,
+          engine: "llama.cpp",
+          engineLabel: "llama.cpp b12588 · Metal",
+        },
+        {
+          ...row,
+          engine: "polystrata",
+          engineLabel: "PolyStrata 0.2.20-poly.9 · Metal",
+        },
+        { ...row, engine: "future", engineLabel: "x".repeat(121) },
+      ]).map((option) => ({
+        engine: option.engine,
+        engineLabel: option.engineLabel,
+      })),
+    ).toEqual([
+      { engine: "llama.cpp", engineLabel: "llama.cpp b12588 · Metal" },
+      {
+        engine: "polystrata",
+        engineLabel: "PolyStrata 0.2.20-poly.9 · Metal",
+      },
+      { engine: undefined, engineLabel: undefined },
+    ]);
   });
 
   it("lists the kit's models, prices a pick and installs exactly that model", async () => {

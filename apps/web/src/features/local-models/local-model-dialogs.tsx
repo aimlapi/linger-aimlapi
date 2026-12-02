@@ -13,8 +13,9 @@ import {
   isAgentUsingModel,
   usedByAgentNames,
 } from "./local-model-agents";
+import { resolveEngineBadge } from "./local-model-engine";
 import { localModelsMessages as m } from "./local-models.messages";
-import type { LocalModelsView } from "./local-models-queries";
+import type { LocalModel, LocalModelsView } from "./local-models-queries";
 import {
   formatGigabytes,
   joinList,
@@ -28,6 +29,26 @@ import {
   type LoadCheck,
   type ModelEntry,
 } from "./local-models-rules";
+
+function DialogEngineBadge({
+  engine,
+  label,
+  title,
+}: {
+  engine?: LocalModel["engine"];
+  label: string;
+  title?: string;
+}) {
+  return (
+    <span
+      className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/70 px-2 text-[11px] font-medium text-muted-foreground"
+      data-engine={engine}
+      title={title ?? label}
+    >
+      {label}
+    </span>
+  );
+}
 
 /** Notice naming the Agents that use this model when unloading or removing it. */
 function AffectedAgents({
@@ -63,6 +84,8 @@ export function MakeRoomDialog({
   onForceLoad,
   onRecheck,
   rechecking = false,
+  showEngineBadge = false,
+  switchSource = false,
   view,
 }: {
   assignableAgents?: readonly AssignableLocalModelAgent[];
@@ -75,6 +98,9 @@ export function MakeRoomDialog({
   onForceLoad?: (unloadIds: string[], switchAgentIds: string[]) => void;
   onRecheck?: () => void;
   rechecking?: boolean;
+  showEngineBadge?: boolean;
+  /** Opened from Switch on an idle model: confirming switches the model source once loaded. */
+  switchSource?: boolean;
   view: LocalModelsView;
 }) {
   const t = useT();
@@ -155,19 +181,35 @@ export function MakeRoomDialog({
         entry.model.error?.can_force !== false &&
         supportsElasticAdmission &&
         unifiedFitsHardware));
-  const switchAgentIds =
-    canSwitchOnLoad && switchAgents
+  const switchAgentIds = switchSource
+    ? affectedAssignable.map((agent) => agent.actorId)
+    : canSwitchOnLoad && switchAgents
       ? affectedAssignable.map((agent) => agent.actorId)
       : [];
+  const targetBadge = resolveEngineBadge(entry.model.engine, showEngineBadge);
+  const descriptionText = t(m.makeRoomDescription, {
+    free: formatGigabytes(check.freeBytes, t),
+    name: entry.model.name,
+    need: formatGigabytes(check.needBytes, t),
+    pool,
+  });
 
   return (
     <ModalDialog
-      description={t(m.makeRoomDescription, {
-        free: formatGigabytes(check.freeBytes, t),
-        name: entry.model.name,
-        need: formatGigabytes(check.needBytes, t),
-        pool,
-      })}
+      description={
+        targetBadge ? (
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <span>{descriptionText}</span>
+            <DialogEngineBadge
+              engine={entry.model.engine}
+              label={targetBadge}
+              title={entry.model.engine_label ?? targetBadge}
+            />
+          </span>
+        ) : (
+          descriptionText
+        )
+      }
       footer={
         <>
           {onRecheck ? (
@@ -237,8 +279,23 @@ export function MakeRoomDialog({
                     }
                     type="checkbox"
                   />
-                  <span className="min-w-0 flex-1 truncate font-medium">
-                    {item.model.name}
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span className="truncate font-medium">
+                      {item.model.name}
+                    </span>
+                    {(() => {
+                      const itemBadge = resolveEngineBadge(
+                        item.model.engine,
+                        showEngineBadge,
+                      );
+                      return itemBadge ? (
+                        <DialogEngineBadge
+                          engine={item.model.engine}
+                          label={itemBadge}
+                          title={item.model.engine_label ?? itemBadge}
+                        />
+                      ) : null;
+                    })()}
                   </span>
                   <span className="truncate text-xs text-muted-foreground">
                     {(() => {
@@ -333,7 +390,17 @@ export function MakeRoomDialog({
             {t(m.affectedUntilReload, { names: joinList(affected, t) })}
           </FormFeedback>
         ) : null}
-        {canSwitchOnLoad ? (
+        {switchSource && affectedAssignable.length ? (
+          <FormFeedback tone="info">
+            {t(m.willSwitch, {
+              agents: joinList(
+                affectedAssignable.map((agent) => agent.name),
+                t,
+              ),
+              model: entry.model.name,
+            })}
+          </FormFeedback>
+        ) : !switchSource && canSwitchOnLoad ? (
           <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-app-canvas/50 px-3 py-2.5 text-sm text-app-ink transition-colors duration-150 hover:bg-app-hover motion-reduce:transition-none">
             <input
               checked={switchAgents}
@@ -364,6 +431,7 @@ export function UnloadModelDialog({
   entry,
   onClose,
   onConfirm,
+  showEngineBadge = false,
   view,
 }: {
   assignableAgents?: readonly AssignableLocalModelAgent[];
@@ -372,6 +440,7 @@ export function UnloadModelDialog({
   entry: ModelEntry;
   onClose: () => void;
   onConfirm: () => void;
+  showEngineBadge?: boolean;
   view: LocalModelsView;
 }) {
   const t = useT();
@@ -381,17 +450,30 @@ export function UnloadModelDialog({
     assignableAgents,
     view.computer.computer_id,
   );
+  const badge = resolveEngineBadge(entry.model.engine, showEngineBadge);
+  const descriptionText = pool
+    ? t(m.unloadDescriptionPool, {
+        pool: poolLabel(view, pool, t),
+        size: formatGigabytes(entry.model.memory_bytes, t),
+      })
+    : t(m.unloadDescription, {
+        size: formatGigabytes(entry.model.memory_bytes, t),
+      });
   return (
     <ModalDialog
       description={
-        pool
-          ? t(m.unloadDescriptionPool, {
-              pool: poolLabel(view, pool, t),
-              size: formatGigabytes(entry.model.memory_bytes, t),
-            })
-          : t(m.unloadDescription, {
-              size: formatGigabytes(entry.model.memory_bytes, t),
-            })
+        badge ? (
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <DialogEngineBadge
+              engine={entry.model.engine}
+              label={badge}
+              title={entry.model.engine_label ?? badge}
+            />
+            <span>{descriptionText}</span>
+          </span>
+        ) : (
+          descriptionText
+        )
       }
       footer={
         <>
@@ -418,6 +500,7 @@ export function RemoveModelDialog({
   entry,
   onClose,
   onConfirm,
+  showEngineBadge = false,
   view,
 }: {
   assignableAgents?: readonly AssignableLocalModelAgent[];
@@ -426,6 +509,7 @@ export function RemoveModelDialog({
   entry: ModelEntry;
   onClose: () => void;
   onConfirm: () => void;
+  showEngineBadge?: boolean;
   view: LocalModelsView;
 }) {
   const t = useT();
@@ -434,17 +518,30 @@ export function RemoveModelDialog({
     assignableAgents,
     view.computer.computer_id,
   );
+  const badge = resolveEngineBadge(entry.model.engine, showEngineBadge);
+  const descriptionText = t(
+    entry.status === "loaded" ? m.removeDescriptionLoaded : m.removeDescription,
+    {
+      computer: view.computer.display_name,
+      size: formatGigabytes(entry.model.download_bytes, t),
+    },
+  );
   return (
     <ModalDialog
-      description={t(
-        entry.status === "loaded"
-          ? m.removeDescriptionLoaded
-          : m.removeDescription,
-        {
-          computer: view.computer.display_name,
-          size: formatGigabytes(entry.model.download_bytes, t),
-        },
-      )}
+      description={
+        badge ? (
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <DialogEngineBadge
+              engine={entry.model.engine}
+              label={badge}
+              title={entry.model.engine_label ?? badge}
+            />
+            <span>{descriptionText}</span>
+          </span>
+        ) : (
+          descriptionText
+        )
+      }
       footer={
         <>
           <Button onClick={onClose}>{t(commonMessages.cancel)}</Button>

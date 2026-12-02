@@ -51,6 +51,8 @@ import { runtimeModelLabel } from "./members/runtime-model-label";
 import {
   ChoiceLabel,
   ComputerStatus,
+  localModelEngineBadges,
+  ModelEngineBadge,
   ModelStandbyBadge,
   SettingSelect,
   standbyPiModelIds,
@@ -194,6 +196,10 @@ export function QuickCreateLocalAgentDialog({
   const standbyModels =
     selectedRuntime?.type === "pi"
       ? standbyPiModelIds(localModels.data)
+      : undefined;
+  const engineBadges =
+    selectedRuntime?.type === "pi"
+      ? localModelEngineBadges(localModels.data)
       : undefined;
 
   function selectComputer(value: string) {
@@ -441,15 +447,22 @@ export function QuickCreateLocalAgentDialog({
                 >
                   {modelOptions.map((model) => {
                     const label = runtimeModelLabel(model, t);
-                    const isStandby = Boolean(
-                      standbyModels?.has(normalizeLocalPiModel(model.id)),
-                    );
+                    const normalizedId = normalizeLocalPiModel(model.id);
+                    const isStandby = Boolean(standbyModels?.has(normalizedId));
+                    const engineBadge = engineBadges?.get(normalizedId);
                     return (
                       <SelectItem key={model.id} value={model.id}>
-                        {isStandby ? (
+                        {isStandby || engineBadge ? (
                           <ChoiceLabel
                             name={label}
-                            status={<ModelStandbyBadge />}
+                            status={
+                              <>
+                                {engineBadge ? (
+                                  <ModelEngineBadge badge={engineBadge} />
+                                ) : null}
+                                {isStandby ? <ModelStandbyBadge /> : null}
+                              </>
+                            }
                           />
                         ) : (
                           label
