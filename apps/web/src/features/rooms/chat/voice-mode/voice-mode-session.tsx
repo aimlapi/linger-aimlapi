@@ -21,7 +21,7 @@ import {
   closeRecordingWindow,
   isRecordingWindowOpen,
 } from "@/features/rooms/voice-control/recording-window-store";
-import type { VoiceLiveLine } from "./live/voice-live-arbiter";
+import type { VoiceLiveLine, VoiceLivePhase } from "./live/voice-live-arbiter";
 import type { VoiceModeState } from "./voice-mode-controller";
 import type { VoiceModePresentation } from "./voice-mode-presentation";
 import type { VoiceTurnPrefix } from "./voice-mode-room-sender";
@@ -63,6 +63,10 @@ export interface VoiceModeModes {
 
 /** Present while the live model answers by voice. */
 export interface VoiceModeLivePresentation {
+  /** True when the browser blocked remote audio autoplay until a user click. */
+  audioPlaybackBlocked?: boolean;
+  /** Current turn phase of the live call. */
+  phase?: VoiceLivePhase;
   /** The reply's speaker is silenced; the microphone is unaffected. */
   soundOff: boolean;
   /** This call's exchanges in the order they were said. */
@@ -77,6 +81,8 @@ export interface VoiceModeLivePresentation {
 export interface VoiceModeSession {
   closing: boolean;
   entered: boolean;
+  /** Non-blocking notice shown when Live Voice falls back to dictation. */
+  fallbackNotice?: string;
   live?: VoiceModeLivePresentation;
   /** Present in non-Live Voice Mode once reply audio playback is attached. */
   replySoundOff?: boolean;
@@ -89,15 +95,41 @@ export interface VoiceModeSession {
   target: VoiceModeSessionTarget;
 }
 
+export interface VoiceModeStartOptions {
+  /** Must be explicitly true after user confirmation when a Meeting Recording is active. */
+  stopActiveRecording?: boolean;
+}
+
+/** True when a foreground Meeting Recording is actively capturing or saving. */
+export function isActiveMeetingRecording(
+  control: ReturnType<typeof useOptionalVoiceControl> | undefined,
+): boolean {
+  if (!control || control.listenerStatus === "standby") return false;
+  const status = control.captureState.status;
+  return (
+    status === "starting" || status === "recording" || status === "finalizing"
+  );
+}
+
+/** Thrown when Voice Mode would end a Meeting Recording the Human has not confirmed ending. */
+export class VoiceModeRecordingActiveError extends Error {}
+
 interface VoiceModeSessionApi {
   session: VoiceModeSession | undefined;
   /** The live microphone level, kept out of `session` so it rerenders only meters. */
   level: VoiceModeLevelStore;
+  /** The live reply audio level, kept out of `session` so it rerenders only meters. */
+  replyLevel: VoiceModeLevelStore;
   bind: (roomId: string, binding: VoiceModeRoomBinding) => () => void;
+  commit: () => Promise<void>;
+  dismissFallbackNotice: () => void;
   exit: () => void;
+  interruptReply: () => void;
+  reconnect: (modes?: VoiceModeModes) => Promise<void>;
   retry: () => void;
   setMuted: (muted: boolean) => Promise<void>;
   setSoundOff: (soundOff: boolean) => void;
+  unlockAudio: () => Promise<void>;
   /** Loads Voice Mode's code before the Human clicks, so starting is quick. */
   prepare: () => void;
   start: (
@@ -105,6 +137,7 @@ interface VoiceModeSessionApi {
     prefix: VoiceTurnPrefix,
     modes?: VoiceModeModes,
     openWindow?: () => void | Promise<unknown>,
+    options?: VoiceModeStartOptions,
   ) => Promise<void>;
   startMeeting: (startRecording: () => Promise<void>) => Promise<void>;
 }
@@ -133,9 +166,9 @@ function createLevelStore() {
   };
 }
 
-const VoiceModeSessionContext = createContext<VoiceModeSessionApi | undefined>(
-  undefined,
-);
+export const VoiceModeSessionContext = createContext<
+  VoiceModeSessionApi | undefined
+>(undefined);
 
 /**
  * Holds the one Voice Mode session above the Room routes, so dictation keeps
@@ -160,6 +193,7 @@ export function VoiceModeSessionProvider({
   const engine = useRef<VoiceModeSessionEngine>(undefined);
   const mounted = useRef(false);
   const [levelStore] = useState(createLevelStore);
+  const [replyLevelStore] = useState(createLevelStore);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -191,6 +225,7 @@ export function VoiceModeSessionProvider({
             }),
             publish: setSession,
             publishLevel: levelStore.publish,
+            publishReplyLevel: replyLevelStore.publish,
           })),
       ));
     return {
@@ -202,12 +237,18 @@ export function VoiceModeSessionProvider({
             bindings.current.delete(roomId);
         };
       },
+      commit: async () => engine.current?.commit(),
+      dismissFallbackNotice: () => engine.current?.dismissFallbackNotice(),
       exit: () => {
         void engine.current?.exit();
       },
+      interruptReply: () => engine.current?.interruptReply(),
+      reconnect: async (modes?: VoiceModeModes) =>
+        engine.current?.reconnect(modes),
       retry: () => engine.current?.retry(),
       setMuted: async (muted: boolean) => engine.current?.setMuted(muted),
       setSoundOff: (soundOff: boolean) => engine.current?.setSoundOff(soundOff),
+      unlockAudio: async () => engine.current?.unlockAudio(),
       prepare() {
         void load().catch(() => undefined);
         void import("livekit-client").catch(() => undefined);
@@ -217,17 +258,18 @@ export function VoiceModeSessionProvider({
         prefix: VoiceTurnPrefix,
         modes?: VoiceModeModes,
         openWindow?: () => void | Promise<unknown>,
+        options?: VoiceModeStartOptions,
       ) {
         return switchMode(async () => {
           const control = deps.current.hardware;
-          const status = control?.captureState.status;
+          const activeRecording = isActiveMeetingRecording(control);
+          if (activeRecording && !options?.stopActiveRecording) {
+            throw new VoiceModeRecordingActiveError();
+          }
           if (
             control &&
             control.listenerStatus !== "standby" &&
-            (isRecordingWindowOpen() ||
-              status === "starting" ||
-              status === "recording" ||
-              status === "finalizing")
+            (activeRecording || isRecordingWindowOpen())
           ) {
             const stop = control.leavePage
               ? control.leavePage()
@@ -254,8 +296,12 @@ export function VoiceModeSessionProvider({
         });
       },
       level: { get: levelStore.get, subscribe: levelStore.subscribe },
+      replyLevel: {
+        get: replyLevelStore.get,
+        subscribe: replyLevelStore.subscribe,
+      },
     };
-  }, [levelStore]);
+  }, [levelStore, replyLevelStore]);
   const value = useMemo(() => ({ ...api, session }), [api, session]);
   return (
     <VoiceModeSessionContext.Provider value={value}>
@@ -273,8 +319,11 @@ const silentLevel: VoiceModeLevelStore = {
   subscribe: () => () => undefined,
 };
 
-/** The live microphone level; only the components that draw it rerender. */
-export function useVoiceModeLevel() {
-  const store = useContext(VoiceModeSessionContext)?.level ?? silentLevel;
+/**
+ * The live microphone level, or with `"replyLevel"` the live reply audio
+ * level; only the components that draw it rerender.
+ */
+export function useVoiceModeLevel(source: "level" | "replyLevel" = "level") {
+  const store = useContext(VoiceModeSessionContext)?.[source] ?? silentLevel;
   return useSyncExternalStore(store.subscribe, store.get, store.get);
 }

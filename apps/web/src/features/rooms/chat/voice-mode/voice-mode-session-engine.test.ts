@@ -8,7 +8,9 @@ import { createVoiceModeSessionEngine } from "./voice-mode-session-engine";
 
 interface Opened {
   receive: (event: VoiceModeEvent) => void;
+  runtime?: (event: Record<string, unknown>) => void;
   fail: (error: unknown) => void;
+  onAudioPlaybackChanged?: (blocked: boolean) => void;
   onSilenceChange?: (silent: boolean) => void;
   microphone?: (microphone: {
     setMuted: (muted: boolean) => Promise<void>;
@@ -28,6 +30,9 @@ const live = vi.hoisted(() => ({
     send: vi.fn(),
     setSoundOff: vi.fn(),
     setMuted: vi.fn(async () => undefined),
+    interruptReply: vi.fn(),
+    resumeReplyPlayback: vi.fn(),
+    unlockAudio: vi.fn(async () => undefined),
     commit: async () => undefined,
     close: vi.fn(async () => undefined),
   },
@@ -129,6 +134,8 @@ describe("Voice Mode session engine live mode", () => {
     const { engine, session } = start();
     await vi.waitFor(() => expect(session()?.state.status).toBe("listening"));
     expect(session()?.live).toEqual({
+      audioPlaybackBlocked: false,
+      phase: "listening",
       soundOff: false,
       transcript: [],
       waking: false,
@@ -190,7 +197,13 @@ describe("Voice Mode session engine live mode", () => {
     expect(live.connection.setSoundOff).toHaveBeenCalledWith(true);
     expect(session()).toEqual(
       expect.objectContaining({
-        live: { soundOff: true, transcript: [], waking: false },
+        live: {
+          audioPlaybackBlocked: false,
+          phase: "listening",
+          soundOff: true,
+          transcript: [],
+          waking: false,
+        },
         muted: false,
       }),
     );
@@ -326,6 +339,50 @@ describe("Voice Mode session engine live mode", () => {
     expect(dictation.setSoundOff).toHaveBeenCalledWith(true);
     expect(session?.replySoundOff).toBe(true);
     expect(session?.muted).toBe(false);
+    engine.dispose();
+  });
+
+  it("surfaces Live->Dictation startup fallback notice and dismisses it cleanly", async () => {
+    live.failToOpen = true;
+    const { engine, session } = start();
+    await vi.waitFor(() => expect(dictation.open).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(session()?.fallbackNotice).toContain(
+        "Switched to voice dictation",
+      ),
+    );
+    engine.dismissFallbackNotice();
+    expect(session()?.fallbackNotice).toBeUndefined();
+    engine.dispose();
+  });
+
+  it("propagates autoplay unlock, 4-state live phase, and reply interruption", async () => {
+    const { engine, session } = start();
+    await vi.waitFor(() => expect(session()?.state.status).toBe("listening"));
+
+    live.opened!.onAudioPlaybackChanged?.(true);
+    expect(session()?.live?.audioPlaybackBlocked).toBe(true);
+    await engine.unlockAudio();
+    expect(live.connection.unlockAudio).toHaveBeenCalledOnce();
+
+    live.opened!.receive({
+      kind: "turn",
+      id: "lt_1",
+      text: "Check the roadmap",
+      endOffsetMs: 100,
+    });
+    await vi.waitFor(() => expect(session()?.live?.phase).toBe("thinking"));
+
+    live.opened!.runtime?.({
+      type: "reply_delta",
+      turn_id: "lt_1",
+      text: "Here is the update",
+    });
+    expect(session()?.live?.phase).toBe("speaking");
+
+    engine.interruptReply();
+    expect(live.connection.interruptReply).toHaveBeenCalledOnce();
+    expect(session()?.live?.phase).toBe("listening");
     engine.dispose();
   });
 });
