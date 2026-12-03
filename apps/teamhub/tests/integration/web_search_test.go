@@ -119,7 +119,7 @@ func TestWebSearchAsksForAKeyAndReplaysTheSearchWithIt(t *testing.T) {
 	code, _, listed := env.request(alice, http.MethodGet, "/v0/web-search/backends", nil, "")
 	var list websearch.List
 	decode(t, listed, &list)
-	if code != http.StatusOK || list.DefaultSearch != websearch.DuckDuckGo || !list.CanSaveKeys || len(list.Backends) != 7 ||
+	if code != http.StatusOK || list.DefaultSearch != websearch.DuckDuckGo || !list.CanSaveKeys || len(list.Backends) != 8 ||
 		list.Backends[4].ID != websearch.You || list.Backends[4].Tier != websearch.TierFree {
 		t.Fatalf("backends: %d %s", code, listed)
 	}
