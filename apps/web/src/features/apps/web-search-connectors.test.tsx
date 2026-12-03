@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import aimlapiLogo from "@/features/web-search/logos/aimlapi.svg";
 import type { TeamHubWebSearchBackend } from "@/features/teamhub/teamhub-types";
 import {
   createTestTeamHubRuntime,
@@ -27,6 +28,7 @@ describe("Web search connectors", () => {
       "Brave Search",
       "Firecrawl",
       "Exa",
+      "AI/ML API",
       "DuckDuckGo",
     ]);
     // Like an app card: the free tiers show a status line, a backend that
@@ -60,13 +62,31 @@ describe("Web search connectors", () => {
     ).toBeNull();
     expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
     const searchOnly = screen.getByRole("region", { name: "Web search" });
-    expect(cardNames(searchOnly)).toHaveLength(6);
+    expect(cardNames(searchOnly)).toHaveLength(7);
     fireEvent.click(
       within(card(searchOnly, "Exa")).getByRole("button", {
         name: "Connect Exa",
       }),
     );
     expect(await screen.findByRole("dialog", { name: "Exa" })).toBeVisible();
+  });
+
+  it("shows AI/ML API with its logo, description and Connect", async () => {
+    const runtime = createTestTeamHubRuntime();
+    renderPage(runtime);
+
+    const section = await screen.findByRole("region", { name: "Web search" });
+    const aimlapi = card(section, "AI/ML API");
+    expect(aimlapi).toHaveTextContent(
+      "One API for 10,000+ AI models and tools.",
+    );
+    expect(aimlapi.querySelector("img")?.getAttribute("src")).toBe(aimlapiLogo);
+    fireEvent.click(
+      within(aimlapi).getByRole("button", { name: "Connect AI/ML API" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "AI/ML API" }),
+    ).toBeVisible();
   });
 
   it("shows each provider's live quota on its card", async () => {

@@ -262,6 +262,39 @@ describe("teamhub web open", () => {
       "URL: https://spa.example/\nTitle: App\n\n# App\n",
     );
   });
+  it("reads and searches through AI/ML API when it is named", async () => {
+    const f = await fixture((url) =>
+      url.endsWith("/web/open")
+        ? Response.json({
+            url: "https://spa.example/",
+            markdown: "# App",
+            truncated: false,
+          })
+        : Response.json({ results: [] }),
+    );
+    expect(
+      await f.run([
+        "web",
+        "open",
+        "https://spa.example/",
+        "--backend",
+        "aimlapi",
+      ]),
+    ).toBe(0);
+    expect(
+      await f.run(["web", "search", "launch", "--backend", "aimlapi"]),
+    ).toBe(0);
+    expect(f.calls).toEqual([
+      {
+        url: "https://teamhub.example/api/agent/v1/web/open",
+        body: { url: "https://spa.example/", backend: "aimlapi" },
+      },
+      {
+        url: "https://teamhub.example/api/agent/v1/web/search",
+        body: { query: "launch", backend: "aimlapi" },
+      },
+    ]);
+  });
   it("explains a page this computer cannot read", async () => {
     const f = await fixture(() => new Response("no", { status: 403 }));
     expect(await f.run(["web", "open", "https://blocked.example/"])).toBe(1);

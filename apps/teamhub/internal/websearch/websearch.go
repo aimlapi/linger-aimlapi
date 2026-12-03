@@ -35,13 +35,14 @@ const (
 	Firecrawl  Backend = "firecrawl"
 	Exa        Backend = "exa"
 	You        Backend = "you"
+	AIMLAPI    Backend = "aimlapi"
 	DuckDuckGo Backend = "duckduckgo"
 	Direct     Backend = "direct"
 )
 
 // keyOrder is TeamHub's default order: a search without a backend uses the
 // first one with a usable key, then DuckDuckGo.
-var keyOrder = []Backend{Tavily, Brave, Firecrawl, Exa, You}
+var keyOrder = []Backend{Tavily, Brave, Firecrawl, Exa, You, AIMLAPI}
 
 // searchOrder is every backend that searches, in the order lists show them.
 var searchOrder = append(slices.Clone(keyOrder), DuckDuckGo)
@@ -101,8 +102,9 @@ type definition struct {
 }
 
 // definitions is the static text and capability of each backend. Firecrawl
-// and You.com take no site filter because their APIs document none. Brave and
-// Exa have no endpoint that checks a key or reports what is left on it.
+// and You.com take no site filter because their APIs document none. Brave,
+// Exa and AI/ML API have no endpoint that checks a key or reports what is
+// left on it.
 var definitions = map[Backend]definition{
 	Tavily: {name: "Tavily", description: "The real-time search engine for AI agents.",
 		commands: []string{CommandSearch, CommandOpen}, filters: []string{FilterRecency, FilterSite},
@@ -124,6 +126,11 @@ var definitions = map[Backend]definition{
 		commands: []string{CommandSearch, CommandOpen}, filters: []string{FilterRecency},
 		maxLimit: 20, keyless: true, officialCheck: true,
 		freeTier: "Works without a key, limited; a key gives full quality and higher limits.", keyURL: "https://you.com/platform"},
+	// AI/ML API runs Search1API's search and Exa's page reader through its
+	// Toolbox with one key, billed per call; it has no free plan to show.
+	AIMLAPI: {name: "AI/ML API", description: "One API for 10,000+ AI models and tools.",
+		commands: []string{CommandSearch, CommandOpen}, filters: []string{FilterRecency, FilterSite},
+		maxLimit: 20, maxSites: 10, keyURL: "https://aimlapi.com/app/keys"},
 	// DuckDuckGo's results page holds about ten results and takes one site.
 	DuckDuckGo: {name: "DuckDuckGo", description: "Private search from the Internet privacy company.",
 		commands: []string{CommandSearch}, filters: []string{FilterRecency, FilterSite},

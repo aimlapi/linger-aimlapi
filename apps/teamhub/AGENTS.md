@@ -484,7 +484,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `LOCAL_SPEECH_SERVICE_UNAVAILABLE`, and the policy reports
   `local_speech_enabled: false` so clients hide every local speech entry.
 - Web search: `internal/websearch` runs Agent searches and page reads through
-  Tavily, Brave, Firecrawl and You.com with deployment-wide keys in
+  Tavily, Brave, Firecrawl, Exa, You.com and AI/ML API (its Toolbox at
+  `tools.aimlapi.com`) with deployment-wide keys in
   `web_search_keys` (sealed with `TEAMHUB_SECRET_ENCRYPTION_KEY`, read at each
   call) and the chosen default in `web_search_settings`. TeamHub calls only the
   providers' fixed API hosts; the CLI reads `direct` pages itself. A search

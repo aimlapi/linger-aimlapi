@@ -6,7 +6,7 @@ components:
         A web search backend. duckduckgo searches without a key. direct opens
         pages only and is fetched by the Agent CLI on the Agent's computer;
         TeamHub never fetches a page itself.
-      enum: [tavily, brave, firecrawl, exa, you, duckduckgo, direct]
+      enum: [tavily, brave, firecrawl, exa, you, aimlapi, duckduckgo, direct]
       x-enum-varnames:
         [
           WebSearchBackendIdTavily,
@@ -14,13 +14,14 @@ components:
           WebSearchBackendIdFirecrawl,
           WebSearchBackendIdExa,
           WebSearchBackendIdYou,
+          WebSearchBackendIdAimlapi,
           WebSearchBackendIdDuckduckgo,
           WebSearchBackendIdDirect,
         ]
     WebSearchKeyBackend:
       type: string
       description: A backend that takes an API key saved in the product.
-      enum: [tavily, brave, firecrawl, exa, you]
+      enum: [tavily, brave, firecrawl, exa, you, aimlapi]
       x-enum-varnames:
         [
           WebSearchKeyBackendTavily,
@@ -28,11 +29,12 @@ components:
           WebSearchKeyBackendFirecrawl,
           WebSearchKeyBackendExa,
           WebSearchKeyBackendYou,
+          WebSearchKeyBackendAimlapi,
         ]
     WebSearchSearchBackend:
       type: string
       description: A backend that runs searches.
-      enum: [tavily, brave, firecrawl, exa, you, duckduckgo]
+      enum: [tavily, brave, firecrawl, exa, you, aimlapi, duckduckgo]
       x-enum-varnames:
         [
           WebSearchSearchBackendTavily,
@@ -40,6 +42,7 @@ components:
           WebSearchSearchBackendFirecrawl,
           WebSearchSearchBackendExa,
           WebSearchSearchBackendYou,
+          WebSearchSearchBackendAimlapi,
           WebSearchSearchBackendDuckduckgo,
         ]
     WebSearchCommand:
@@ -123,7 +126,7 @@ components:
             ]
           description: >-
             no_key: no key is saved; not_reported: there is no usage
-            endpoint to read (keyless You.com, DuckDuckGo, Exa, direct);
+            endpoint to read (keyless You.com, DuckDuckGo, Exa, AI/ML API, direct);
             not_observed: Brave has answered no call yet;
             key_rejected: the provider refused the saved key;
             provider_unavailable: the usage endpoint did not answer in time.
@@ -369,13 +372,14 @@ components:
           maxLength: 2048
         backend:
           type: string
-          enum: [tavily, firecrawl, exa, you]
+          enum: [tavily, firecrawl, exa, you, aimlapi]
           x-enum-varnames:
             [
               WebOpenRequestBackendTavily,
               WebOpenRequestBackendFirecrawl,
               WebOpenRequestBackendExa,
               WebOpenRequestBackendYou,
+              WebOpenRequestBackendAimlapi,
             ]
           description: A backend that opens pages; direct is fetched by the CLI.
     WebOpenResponse:

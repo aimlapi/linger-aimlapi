@@ -1763,6 +1763,14 @@ export function createWebSearchSeed(): TeamHubWebSearchBackendList {
       },
       {
         ...keyed,
+        description: "One API for 10,000+ AI models and tools.",
+        id: "aimlapi",
+        key_url: "https://aimlapi.com/app/keys",
+        name: "AI/ML API",
+        official_key_check: false,
+      },
+      {
+        ...keyed,
         commands: ["search"],
         description: "Private search from the Internet privacy company.",
         id: "duckduckgo",

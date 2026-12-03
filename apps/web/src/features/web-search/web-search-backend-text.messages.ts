@@ -13,6 +13,7 @@ export const webSearchBackendTextMessages = defineMessages(
     descriptionFirecrawl: "Web data API for AI agents.",
     descriptionExa: "Search API for AI agents that need real-time web data.",
     descriptionYou: "Web search API for AI agents and LLMs.",
+    descriptionAimlapi: "One API for 10,000+ AI models and tools.",
     descriptionDuckDuckGo: "Private search from the Internet privacy company.",
     descriptionDirect: "Reads pages from the Agent's own computer.",
     freeTierTavily: "1,000 free API credits every month.",

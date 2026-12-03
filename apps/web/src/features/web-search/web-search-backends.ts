@@ -43,6 +43,7 @@ export function webSearchBackendInfoQueryOptions(client: TeamHubClient) {
 }
 
 const names: Record<TeamHubWebSearchKeyBackend, string> = {
+  aimlapi: "AI/ML API",
   brave: "Brave Search",
   exa: "Exa",
   firecrawl: "Firecrawl",

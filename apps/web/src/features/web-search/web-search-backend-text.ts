@@ -13,6 +13,7 @@ const descriptions: Partial<Record<BackendId, Message<string>>> = {
   firecrawl: m.descriptionFirecrawl,
   exa: m.descriptionExa,
   you: m.descriptionYou,
+  aimlapi: m.descriptionAimlapi,
   duckduckgo: m.descriptionDuckDuckGo,
   direct: m.descriptionDirect,
 };

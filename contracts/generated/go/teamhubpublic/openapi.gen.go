@@ -5215,6 +5215,7 @@ func (e WebSearchBackendTier) Valid() bool {
 
 // Defines values for WebSearchBackendId.
 const (
+	WebSearchBackendIdAimlapi    WebSearchBackendId = "aimlapi"
 	WebSearchBackendIdBrave      WebSearchBackendId = "brave"
 	WebSearchBackendIdDirect     WebSearchBackendId = "direct"
 	WebSearchBackendIdDuckduckgo WebSearchBackendId = "duckduckgo"
@@ -5227,6 +5228,8 @@ const (
 // Valid indicates whether the value is a known member of the WebSearchBackendId enum.
 func (e WebSearchBackendId) Valid() bool {
 	switch e {
+	case WebSearchBackendIdAimlapi:
+		return true
 	case WebSearchBackendIdBrave:
 		return true
 	case WebSearchBackendIdDirect:
@@ -5284,6 +5287,7 @@ func (e WebSearchFilter) Valid() bool {
 
 // Defines values for WebSearchKeyBackend.
 const (
+	WebSearchKeyBackendAimlapi   WebSearchKeyBackend = "aimlapi"
 	WebSearchKeyBackendBrave     WebSearchKeyBackend = "brave"
 	WebSearchKeyBackendExa       WebSearchKeyBackend = "exa"
 	WebSearchKeyBackendFirecrawl WebSearchKeyBackend = "firecrawl"
@@ -5294,6 +5298,8 @@ const (
 // Valid indicates whether the value is a known member of the WebSearchKeyBackend enum.
 func (e WebSearchKeyBackend) Valid() bool {
 	switch e {
+	case WebSearchKeyBackendAimlapi:
+		return true
 	case WebSearchKeyBackendBrave:
 		return true
 	case WebSearchKeyBackendExa:
@@ -5380,6 +5386,7 @@ func (e WebSearchQuotaUnit) Valid() bool {
 
 // Defines values for WebSearchSearchBackend.
 const (
+	WebSearchSearchBackendAimlapi    WebSearchSearchBackend = "aimlapi"
 	WebSearchSearchBackendBrave      WebSearchSearchBackend = "brave"
 	WebSearchSearchBackendDuckduckgo WebSearchSearchBackend = "duckduckgo"
 	WebSearchSearchBackendExa        WebSearchSearchBackend = "exa"
@@ -5391,6 +5398,8 @@ const (
 // Valid indicates whether the value is a known member of the WebSearchSearchBackend enum.
 func (e WebSearchSearchBackend) Valid() bool {
 	switch e {
+	case WebSearchSearchBackendAimlapi:
+		return true
 	case WebSearchSearchBackendBrave:
 		return true
 	case WebSearchSearchBackendDuckduckgo:
@@ -11654,7 +11663,7 @@ type WebSearchQuota struct {
 	ObservedAt *Timestamp `json:"observed_at,omitempty"`
 	Plan       *string    `json:"plan,omitempty"`
 
-	// Reason no_key: no key is saved; not_reported: there is no usage endpoint to read (keyless You.com, DuckDuckGo, Exa, direct); not_observed: Brave has answered no call yet; key_rejected: the provider refused the saved key; provider_unavailable: the usage endpoint did not answer in time.
+	// Reason no_key: no key is saved; not_reported: there is no usage endpoint to read (keyless You.com, DuckDuckGo, Exa, AI/ML API, direct); not_observed: Brave has answered no call yet; key_rejected: the provider refused the saved key; provider_unavailable: the usage endpoint did not answer in time.
 	Reason    *WebSearchQuotaReason `json:"reason,omitempty"`
 	Remaining *float32              `json:"remaining,omitempty"`
 
@@ -11666,7 +11675,7 @@ type WebSearchQuota struct {
 // WebSearchQuotaFrom defines model for WebSearchQuota.From.
 type WebSearchQuotaFrom string
 
-// WebSearchQuotaReason no_key: no key is saved; not_reported: there is no usage endpoint to read (keyless You.com, DuckDuckGo, Exa, direct); not_observed: Brave has answered no call yet; key_rejected: the provider refused the saved key; provider_unavailable: the usage endpoint did not answer in time.
+// WebSearchQuotaReason no_key: no key is saved; not_reported: there is no usage endpoint to read (keyless You.com, DuckDuckGo, Exa, AI/ML API, direct); not_observed: Brave has answered no call yet; key_rejected: the provider refused the saved key; provider_unavailable: the usage endpoint did not answer in time.
 type WebSearchQuotaReason string
 
 // WebSearchQuotaUnit defines model for WebSearchQuota.Unit.
