@@ -1501,6 +1501,55 @@ describe("setup page BYOK", () => {
   const ops = (run: ReturnType<typeof vi.fn>) =>
     run.mock.calls.map(([command]) => (command as SetupCommand).op);
 
+  it("offers the AI/ML API preset in the runtime sign-in dialog", async () => {
+    const base = state("installing");
+    const { run } = await openPage({
+      ...base,
+      localServer: {
+        ...base.localServer,
+        steps: ["prepare", "services", "signin", "connect", "agents"],
+        step: "signin",
+        signIn: { runtime: "claude", state: "required" },
+      },
+    });
+    $("runtime-signin-byok-toggle").click();
+    const select = $("signin-byok-provider") as HTMLSelectElement;
+    const option = [...select.options].find(
+      (item) => item.value === "aimlapi",
+    );
+    expect(option?.textContent).toBe("AI/ML API");
+    // Only picking it selects it; OpenRouter stays the first preset.
+    expect(select.options[0]!.value).toBe("openrouter");
+    expect(select.value).toBe("anthropic");
+    select.value = "aimlapi";
+    select.dispatchEvent(new Event("change"));
+    expect(($("signin-byok-url") as HTMLInputElement).value).toBe(
+      "https://api.aimlapi.com",
+    );
+    expect(($("signin-byok-model") as HTMLInputElement).placeholder).toBe(
+      "deepseek/deepseek-v4.1-flash",
+    );
+    type("signin-byok-key", "sk-aimlapi-test");
+    type("signin-byok-model", "deepseek/deepseek-v4.1-flash");
+    $("runtime-signin-byok").dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith({
+        op: "local.signin.byok",
+        byok: {
+          runtime: "pi",
+          baseUrl: "https://api.aimlapi.com",
+          path: "/v1",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+          apiKey: "sk-aimlapi-test",
+          modelId: "deepseek/deepseek-v4.1-flash",
+        },
+      }),
+    );
+  });
+
   it("asks only for an address, a key and a model, and tests them quietly on Install", async () => {
     const { run } = await openPage(welcome(capable), "welcome");
     open("byok");
