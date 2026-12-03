@@ -21,6 +21,7 @@ import {
   InvalidMemoryOutputError,
   memorySectionHeadings,
 } from "./sections.js";
+import { isRecord } from "@linger/service-kit";
 import { sha256Hex } from "@linger/service-kit/node";
 
 // A failed maintenance step waits before retrying: 1, 2, 4 ... 60 minutes.
@@ -133,11 +134,8 @@ function withConsolidateMemoryLimit(
 ): string {
   try {
     const parsed: unknown = JSON.parse(prompt);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const { max_memory_bytes: _previous, ...rest } = parsed as Record<
-        string,
-        unknown
-      >;
+    if (isRecord(parsed)) {
+      const { max_memory_bytes: _previous, ...rest } = parsed;
       return JSON.stringify({ ...rest, max_memory_bytes: memoryLimit });
     }
   } catch {

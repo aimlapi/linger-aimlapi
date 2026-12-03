@@ -382,9 +382,8 @@ async function callStep(
     ...(request.task.maxOutputChars === undefined
       ? {}
       : { maxOutputChars: request.task.maxOutputChars }),
-    // Share one resident session across the bounded steps of this task run;
-    // retries on invalid output automatically get a fresh retry session key.
-    sessionKey: session,
+    // One turn per session: the reply cap applies and nothing accumulates.
+    sessionKey: `${session}/${index + 1}`,
   });
   return output;
 }

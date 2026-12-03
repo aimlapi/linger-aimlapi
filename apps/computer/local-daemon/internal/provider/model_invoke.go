@@ -227,6 +227,9 @@ type ModelInvoker struct {
 	// outlives each call so a refreshed OAuth login is kept; empty uses a
 	// temporary root per call.
 	ClaudeConfigRoot string
+	// PiMCPExtension is the installed Pi MCP extension path whose sibling
+	// computer-tools/node_modules supplies jiti when Pi loads an --extension.
+	PiMCPExtension string
 	// Lookup resolves an installed Runtime by type.
 	Lookup func(ctx context.Context, runtimeType string) (ModelInvokeRuntime, bool, error)
 	// Run executes the prepared command; nil runs it as an owned process group.
@@ -339,7 +342,7 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
 	}
 	if request.RuntimeType == "pi" {
-		return invokePiModel(ctx, request, installed, work, scratch, retainTemp)
+		return invokePiModel(ctx, request, installed, m.PiMCPExtension, work, scratch, retainTemp)
 	}
 	if request.RuntimeType == "antigravity" {
 		return invokeAntigravityModel(ctx, request, installed, work, scratch, retainTemp)
@@ -530,53 +533,8 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 	}, true
 }
 
-type modelInvokeTemp struct {
-	path string
-	mu   sync.Mutex
-	refs int
-	once sync.Once
-	err  error
-}
-
-func (t *modelInvokeTemp) retain() (func() error, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.refs == 0 {
-		return nil, errors.New("model invocation temp directory has already been released")
-	}
-	t.refs++
-	var once sync.Once
-	var err error
-	return func() error {
-		once.Do(func() { err = t.release() })
-		return err
-	}, nil
-}
-
-func (t *modelInvokeTemp) close() {
-	t.once.Do(func() { _ = t.release() })
-}
-
-func (t *modelInvokeTemp) release() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.refs--
-	if t.refs == 0 {
-		t.err = localworkspace.RemoveTaskTempDir(t.path)
-	}
-	return t.err
-}
-
 func (m ModelInvoker) prepareTemp() (string, func() (func() error, error), func(), error) {
-	if m.TempBase == "" {
-		root, err := os.MkdirTemp("", "linger-model-invoke-")
-		if err != nil {
-			return "", nil, nil, err
-		}
-		temp := &modelInvokeTemp{path: root, refs: 1}
-		return root, temp.retain, temp.close, nil
-	}
-	temp, err := localworkspace.PrepareOperationTemp(m.TempBase)
+	temp, err := localworkspace.PreparePrivateTemp(m.TempBase, "linger-model-invoke-")
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -589,17 +547,22 @@ func (m ModelInvoker) prepareTemp() (string, func() (func() error, error), func(
 // and require it to stay empty so Runtimes that include cwd in their prompt
 // keep a stable prefix without leaking unexpected workspace files.
 func (m ModelInvoker) prepareWorkDir(root, mode string) (string, error) {
-	work := m.StableWorkDir
-	if work == "" && m.TempBase != "" {
-		work = filepath.Join(m.TempBase, "model-invoke-work")
+	fallback := ""
+	if m.TempBase != "" {
+		fallback = filepath.Join(m.TempBase, "model-invoke-work")
 	}
-	if mode == ModelInvokeWorkspace || work == "" {
+	if mode == ModelInvokeWorkspace || (m.StableWorkDir == "" && fallback == "") {
 		isolated := filepath.Join(root, "work")
 		if err := os.Mkdir(isolated, 0o700); err != nil {
 			return "", err
 		}
 		return isolated, nil
 	}
+	return m.prepareSharedWorkDir(fallback)
+}
+
+func (m ModelInvoker) prepareSharedWorkDir(fallback string) (string, error) {
+	work := cmp.Or(m.StableWorkDir, fallback)
 	if err := privatefs.EnsureDir(work); err != nil {
 		return "", err
 	}

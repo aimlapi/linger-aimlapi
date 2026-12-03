@@ -448,3 +448,37 @@ func TestInvokePiModelExitConfirmationAndTempLease(t *testing.T) {
 		}
 	})
 }
+
+func TestInvokePiModelWithExtensionInjectsManagedNodePath(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolsRoot := t.TempDir()
+	mcpExt := filepath.Join(toolsRoot, "tools", "pi-mcp.mjs")
+	wantNodeModules := filepath.Join(toolsRoot, "node_modules")
+	scratch := t.TempDir()
+	extFile, err := WritePiStructuredOutputExtension(scratch, json.RawMessage(`{"type":"object"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	argvFile := filepath.Join(t.TempDir(), "argv.txt")
+	outcome, _, err := InvokePiModelWithExtension(t.Context(), Profile{
+		Program:             program,
+		ManagedMCPExtension: mcpExt,
+		Env: map[string]string{
+			piFakeEnv:     "invoke-clamp",
+			piFakeArgvEnv: argvFile,
+		},
+	}, t.TempDir(), scratch, "", extFile, "", "hello", "low")
+	if err != nil || outcome.Status != statusCompleted {
+		t.Fatalf("InvokePiModelWithExtension = %+v, err=%v", outcome, err)
+	}
+	nodePathRaw, err := os.ReadFile(argvFile + ".node_path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(nodePathRaw), wantNodeModules) {
+		t.Fatalf("NODE_PATH = %q, want entry containing %q", string(nodePathRaw), wantNodeModules)
+	}
+}

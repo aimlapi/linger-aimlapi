@@ -146,13 +146,6 @@ func antigravityModelPrompt(instructions, input string) string {
 	return instructions + "\n\n<input>\n" + input + "\n</input>\n"
 }
 
-func antigravityHasCredentials(appDataDir string, env map[string]string) bool {
-	if antigravityHasAPIKey(env) {
-		return true
-	}
-	return localworkspace.AntigravityHasOAuthToken(appDataDir)
-}
-
 func antigravityPrintArgs(geminiDir, logFile, hooksDir, inputFormat, model, effort, schemaPath string) []string {
 	args := []string{
 		"--gemini_dir", geminiDir,
@@ -523,6 +516,85 @@ func extractAntigravityResultOutput(result *antigravityPrintResult, structured b
 	return "", errors.New("Antigravity ended the turn without a model response")
 }
 
+type antigravityTurnStream struct {
+	model       string
+	streamed    strings.Builder
+	overflowed  bool
+	stepUsage   antigravityPrintUsage
+	finalResult *antigravityPrintResult
+}
+
+func readAntigravityTurnStream(
+	reader *bufio.Reader,
+	maxOutputChars int,
+	stopOnResult bool,
+	onOverflow func(),
+) antigravityTurnStream {
+	var (
+		out         antigravityTurnStream
+		streamRunes int
+		blankRun    int
+	)
+	for {
+		line, oversized, readErr := readAntigravityStreamLine(reader, antigravityModelMaxLineBytes)
+		if oversized {
+			out.overflowed = true
+			onOverflow()
+			break
+		}
+		if len(line) > 0 {
+			var ev antigravityPrintEvent
+			if json.Unmarshal(line, &ev) == nil {
+				switch ev.Event {
+				case "init":
+					if ev.Init != nil && strings.TrimSpace(ev.Init.Model) != "" {
+						out.model = strings.TrimSpace(ev.Init.Model)
+					}
+				case "step_update":
+					if ev.StepUpdate != nil {
+						if ev.StepUpdate.Usage != nil {
+							out.stepUsage = out.stepUsage.add(*ev.StepUpdate.Usage)
+						}
+						if delta := ev.StepUpdate.TextDelta; delta != "" {
+							remaining := antigravityModelInvokeMaxBuffer - out.streamed.Len()
+							if len(delta) > remaining {
+								if remaining > 0 {
+									out.streamed.WriteString(delta[:remaining])
+								}
+								out.overflowed = true
+							} else {
+								out.streamed.WriteString(delta)
+							}
+							streamRunes += utf8.RuneCountInString(delta)
+							for _, r := range delta {
+								if unicode.IsSpace(r) {
+									blankRun++
+								} else {
+									blankRun = 0
+								}
+							}
+							if blankRun >= antigravityModelBlankRun || (maxOutputChars > 0 && streamRunes > maxOutputChars) {
+								out.overflowed = true
+							}
+							if out.overflowed {
+								onOverflow()
+							}
+						}
+					}
+				case "result":
+					if ev.Result != nil {
+						out.finalResult = ev.Result
+					}
+				}
+			}
+		}
+		if out.overflowed || (stopOnResult && out.finalResult != nil) || readErr != nil {
+			break
+		}
+	}
+	return out
+}
+
 // InvokeAntigravityModel runs one stateless, tool-disabled headless Antigravity
 // prompt against an isolated temporary Gemini directory without touching the
 // user's ~/.gemini/antigravity-cli store. When opts.OutputSchema is non-empty,
@@ -554,11 +626,6 @@ func InvokeAntigravityModel(
 			PublicDetail: message,
 			ElapsedMs:    time.Since(started).Milliseconds(),
 		}
-	}
-	if !antigravityHasCredentials(localworkspace.AntigravityAppDataDir(homeBase), profile.Env) {
-		out := failed("authentication_required", "Antigravity sign-in is required")
-		out.ExitConfirmed = true
-		return out, "", nil
 	}
 
 	daemonExe, err := os.Executable()
@@ -642,74 +709,16 @@ func InvokeAntigravityModel(
 	}()
 
 	reader := bufio.NewReaderSize(proc.stdout, 64<<10)
-	var (
-		streamed    strings.Builder
-		streamRunes int
-		blankRun    int
-		overflowed  bool
-		stepUsage   antigravityPrintUsage
-		finalResult *antigravityPrintResult
-	)
-	for {
-		line, oversized, readErr := readAntigravityStreamLine(reader, antigravityModelMaxLineBytes)
-		if oversized {
-			overflowed = true
-			go proc.stop()
-			break
-		}
-		if len(line) > 0 {
-			var ev antigravityPrintEvent
-			if json.Unmarshal(line, &ev) == nil {
-				switch ev.Event {
-				case "init":
-					if ev.Init != nil && strings.TrimSpace(ev.Init.Model) != "" {
-						reportedModel = strings.TrimSpace(ev.Init.Model)
-					}
-				case "step_update":
-					if ev.StepUpdate != nil {
-						if ev.StepUpdate.Usage != nil {
-							stepUsage = stepUsage.add(*ev.StepUpdate.Usage)
-						}
-						if delta := ev.StepUpdate.TextDelta; delta != "" {
-							remaining := antigravityModelInvokeMaxBuffer - streamed.Len()
-							if len(delta) > remaining {
-								if remaining > 0 {
-									streamed.WriteString(delta[:remaining])
-								}
-								overflowed = true
-							} else {
-								streamed.WriteString(delta)
-							}
-							streamRunes += utf8.RuneCountInString(delta)
-							for _, r := range delta {
-								if unicode.IsSpace(r) {
-									blankRun++
-								} else {
-									blankRun = 0
-								}
-							}
-							if blankRun >= antigravityModelBlankRun || (opts.MaxOutputChars > 0 && streamRunes > opts.MaxOutputChars) {
-								overflowed = true
-							}
-							if overflowed {
-								go proc.stop()
-							}
-						}
-					}
-				case "result":
-					if ev.Result != nil {
-						finalResult = ev.Result
-					}
-				}
-			}
-		}
-		if overflowed {
-			break
-		}
-		if readErr != nil {
-			break
-		}
+	turnStream := readAntigravityTurnStream(reader, opts.MaxOutputChars, false, func() {
+		go proc.stop()
+	})
+	if turnStream.model != "" {
+		reportedModel = turnStream.model
 	}
+	streamed := turnStream.streamed
+	overflowed := turnStream.overflowed
+	stepUsage := turnStream.stepUsage
+	finalResult := turnStream.finalResult
 
 	if reportedModel == "" && opts.Model != "" && opts.Model != antigravityDefaultModel {
 		reportedModel = opts.Model

@@ -187,19 +187,19 @@ func TestInvokeAntigravityModelFailuresAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("missing_credentials_fails_fast", func(t *testing.T) {
+	t.Run("keychain_auth_succeeds_without_oauth_token_file", func(t *testing.T) {
 		emptyHome := t.TempDir()
 		outcome, _, err := InvokeAntigravityModel(
 			t.Context(),
-			Profile{Program: program, Env: map[string]string{"HOME": emptyHome, agyFakeEnv: "model-invoke-hang"}},
+			Profile{Program: program, Env: map[string]string{"HOME": emptyHome, agyFakeEnv: "model-invoke"}},
 			AntigravityModelInvokeOptions{
 				WorkDir:    t.TempDir(),
 				ScratchDir: t.TempDir(),
 				Input:      "hi",
 			},
 		)
-		if err != nil || outcome.Status != statusFailed || outcome.FailureCode != "authentication_required" || !outcome.ExitConfirmed {
-			t.Fatalf("missing_credentials outcome=%+v err=%v", outcome, err)
+		if err != nil || outcome.Status != statusCompleted || !outcome.ExitConfirmed {
+			t.Fatalf("keychain_auth outcome=%+v err=%v", outcome, err)
 		}
 	})
 

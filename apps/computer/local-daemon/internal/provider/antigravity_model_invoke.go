@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
@@ -134,15 +134,15 @@ func (m ModelInvoker) antigravitySessionInvoke(
 		request.Mode != ModelInvokeStructured || request.Instructions == "" {
 		return ModelInvokeResult{}, false
 	}
-	work := m.StableWorkDir
-	if work == "" {
-		work = filepath.Join(sessions.Root, "work")
-	}
 	scratch := filepath.Join(sessions.Root, "tmp")
-	for _, directory := range []string{sessions.Root, work, scratch} {
-		if err := os.MkdirAll(directory, 0o700); err != nil {
+	for _, directory := range []string{sessions.Root, scratch} {
+		if err := privatefs.EnsureDir(directory); err != nil {
 			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model session directory: " + err.Error()}, true
 		}
+	}
+	work, err := m.prepareSharedWorkDir(filepath.Join(sessions.Root, "work"))
+	if err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model session directory: " + err.Error()}, true
 	}
 	environment := modelInvokeEnvironment(installed.Environment, scratch)
 	requestedModel := antigravityRequestedModel(request.Model)

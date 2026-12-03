@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"path/filepath"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
@@ -60,6 +61,14 @@ func InvokePiModelWithExtension(ctx context.Context, profile Profile, dir, scrat
 		args = append(args, "--thinking", thinking)
 	}
 	profile.Logger = slog.Default()
+	env := profile.Env
+	if extensionFile != "" && profile.ManagedMCPExtension != "" {
+		env = maps.Clone(profile.Env)
+		if env == nil {
+			env = make(map[string]string, 2)
+		}
+		piExtensionNodePath(env, profile.ManagedMCPExtension)
+	}
 	procCtx, stop := context.WithCancel(context.Background())
 	defer stop()
 	var releaseTemp func() error
@@ -69,7 +78,7 @@ func InvokePiModelWithExtension(ctx context.Context, profile Profile, dir, scrat
 			return Outcome{}, "", retainErr
 		}
 	}
-	cmd := ownedCommand(procCtx, profileInvocation(profile.Program, nil, profile.Env), args...)
+	cmd := ownedCommand(procCtx, profileInvocation(profile.Program, nil, env), args...)
 	cmd.Dir, cmd.WaitDelay = dir, piChildPipeDrain
 	proc, err := piLaunch(profile, cmd)
 	if err != nil {

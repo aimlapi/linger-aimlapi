@@ -4,10 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
 func TestAntigravityModelSessionsReuseProcessAndSubtractDeltaUsage(t *testing.T) {
@@ -218,6 +223,71 @@ func TestAntigravityModelSessionsRetiresOnMaxInputLimitAndBusyFallback(t *testin
 				t.Fatalf("idle session dirs survived: %v", entries)
 			}
 			time.Sleep(20 * time.Millisecond)
+		}
+	})
+
+	t.Run("prunes_stale_dirs_and_retains_unconfirmed_exit_until_stopped", func(t *testing.T) {
+		sessRoot := t.TempDir()
+		abandoned := filepath.Join(sessRoot, localworkspace.TaskTempDirPrefix+"crashed")
+		if err := os.MkdirAll(abandoned, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		lock, err := localworkspace.LockTaskTempDir(abandoned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		localworkspace.ReleaseTaskTempLock(lock)
+
+		sessions := &AntigravityModelSessions{}
+		var allowConfirm atomic.Bool
+		check := func(*exec.Cmd, time.Duration) bool {
+			return allowConfirm.Load()
+		}
+		previous := antigravityTreeCheck.Swap(&check)
+		t.Cleanup(func() {
+			allowConfirm.Store(true)
+			sessions.Close()
+			_, _ = StopAllParkedResidents()
+			antigravityTreeCheck.Store(previous)
+		})
+		rt := AntigravityModelRuntime{
+			Executable:  program,
+			Version:     "1.5.21",
+			Model:       "gemini-flash",
+			Environment: map[string]string{"HOME": userHome, agyFakeEnv: "model-invoke"},
+			Dir:         workDir,
+			Root:        sessRoot,
+		}
+		call := AntigravityModelCall{Session: "retain-test", Instructions: "Rules", Input: "hi", OutputSchema: schema, Effort: "low"}
+		if _, err := sessions.Run(t.Context(), rt, call); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(abandoned); !os.IsNotExist(err) {
+			t.Fatalf("stale abandoned session dir was not pruned on startup: %v", err)
+		}
+
+		// Close while tree exit is unconfirmed: hooks and session dir must stay retained.
+		sessions.Close()
+		runtime.GC()
+		if removed, _ := localworkspace.PruneTaskTempDirs(sessRoot, nil); removed != 0 {
+			t.Fatalf("PruneTaskTempDirs removed %d retained session dirs", removed)
+		}
+		entries, err := os.ReadDir(sessRoot)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("expected 1 retained session dir while unconfirmed, got %v (err=%v)", entries, err)
+		}
+		retainedHooks := filepath.Join(sessRoot, entries[0].Name(), "antigravity-hooks")
+		if _, err := os.Stat(retainedHooks); err != nil {
+			t.Fatalf("retained session hooks dir removed prematurely: %v", err)
+		}
+
+		allowConfirm.Store(true)
+		if _, err := StopAllParkedResidents(); err != nil {
+			t.Fatalf("StopAllParkedResidents: %v", err)
+		}
+		after, _ := os.ReadDir(sessRoot)
+		if len(after) != 0 {
+			t.Fatalf("retained session dir survived confirmed stop: %v", after)
 		}
 	})
 }

@@ -15,6 +15,7 @@ func invokePiModel(
 	ctx context.Context,
 	request ModelInvokeRequest,
 	installed ModelInvokeRuntime,
+	piMCPExtension string,
 	work, scratch string,
 	retainTemp func() (func() error, error),
 ) ModelInvokeResult {
@@ -62,7 +63,12 @@ func invokePiModel(
 	defer cancel()
 	answer, model, err := native.InvokePiModelWithExtension(
 		invokeCtx,
-		native.Profile{Program: installed.ExecutablePath, Env: environment, RetainProcessTemp: retainTemp},
+		native.Profile{
+			Program:             installed.ExecutablePath,
+			Env:                 environment,
+			ManagedMCPExtension: piMCPExtension,
+			RetainProcessTemp:   retainTemp,
+		},
 		work, scratch, instructionsFile, extensionFile, request.Model, prompt, request.ReasoningEffort,
 	)
 	var result ModelInvokeResult
