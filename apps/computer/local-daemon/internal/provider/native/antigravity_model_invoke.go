@@ -312,7 +312,11 @@ func readAntigravityStreamLine(reader *bufio.Reader, limit int) (line []byte, ov
 	}
 }
 
+var antigravityPrintResidents = newResidentTable[*antigravityPrintProcess]("antigravity_print")
+
 type antigravityPrintProcess struct {
+	res    residency
+	pid    int
 	cmd    *exec.Cmd
 	stdin  *os.File
 	stdout *os.File
@@ -323,8 +327,8 @@ type antigravityPrintProcess struct {
 	waitMu  sync.Mutex
 	waitErr error
 
-	stopOnce  sync.Once
-	confirmed bool
+	releaseOnce sync.Once
+	releaseTemp func() error
 }
 
 func startAntigravityPrintProcess(
@@ -367,7 +371,12 @@ func startAntigravityPrintProcess(
 	if logger != nil {
 		logRuntimeLaunch(logger, "antigravity", "print", cmd)
 	}
+	pid := 0
+	if cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
 	p := &antigravityPrintProcess{
+		pid:    pid,
 		cmd:    cmd,
 		stdin:  stdinWrite,
 		stdout: stdoutRead,
@@ -383,6 +392,14 @@ func startAntigravityPrintProcess(
 		close(p.exited)
 	}()
 	return p, nil
+}
+
+func (p *antigravityPrintProcess) residency() *residency { return &p.res }
+
+func (p *antigravityPrintProcess) residentAttrs() []any { return []any{"pid", p.pid} }
+
+func (p *antigravityPrintProcess) alive() bool {
+	return !p.res.isStopping() && !p.gone()
 }
 
 func (p *antigravityPrintProcess) exitError() error {
@@ -401,27 +418,41 @@ func (p *antigravityPrintProcess) gone() bool {
 }
 
 func (p *antigravityPrintProcess) stop() bool {
-	p.stopOnce.Do(func() {
-		go func() { _ = p.stdin.Close() }()
-		if !acpWait(p.exited, antigravityExitWait) {
-			_ = process.Signal(p.cmd, syscall.SIGTERM)
-			if !acpWait(p.exited, antigravityTermWait) {
-				_ = process.Signal(p.cmd, syscall.SIGKILL)
-				go func() { _ = p.stdout.Close() }()
-				<-p.exited
-			}
-		}
-		if !antigravityTreeGone(p.cmd, 100*time.Millisecond) {
+	return p.res.stop(p.stopTree)
+}
+
+func (p *antigravityPrintProcess) stopTree() bool {
+	go func() { _ = p.stdin.Close() }()
+	if !acpWait(p.exited, antigravityExitWait) {
+		_ = process.Signal(p.cmd, syscall.SIGTERM)
+		if !acpWait(p.exited, antigravityTermWait) {
 			_ = process.Signal(p.cmd, syscall.SIGKILL)
+			go func() { _ = p.stdout.Close() }()
+			<-p.exited
 		}
-		p.confirmed = antigravityTreeGone(p.cmd, antigravityGroupWait)
-		_ = p.stdout.Close()
-		p.cancel()
-		if p.confirmed {
-			process.Release(p.cmd)
+	}
+	if !antigravityTreeGone(p.cmd, 100*time.Millisecond) {
+		_ = process.Signal(p.cmd, syscall.SIGKILL)
+	}
+	confirmed := antigravityTreeGone(p.cmd, antigravityGroupWait)
+	_ = p.stdout.Close()
+	if !confirmed {
+		return false
+	}
+	p.release()
+	return true
+}
+
+func (p *antigravityPrintProcess) release() {
+	p.releaseOnce.Do(func() {
+		if p.cancel != nil {
+			p.cancel()
+		}
+		process.Release(p.cmd)
+		if p.releaseTemp != nil {
+			_ = p.releaseTemp()
 		}
 	})
-	return p.confirmed
 }
 
 func antigravityPrintErrorFailure(errText, stderrText string, sawAuthPrompt bool) (code, message string, diag RuntimeFailureDiagnostics) {
@@ -543,12 +574,31 @@ func InvokeAntigravityModel(
 	if resolved, evalErr := filepath.EvalSymlinks(hooksDir); evalErr == nil && resolved != "" {
 		hooksDir = resolved
 	}
-	defer unlockAntigravityHookDir(hooksDir)
+	var releaseTemp func() error
+	if profile.RetainProcessTemp != nil {
+		var retainErr error
+		if releaseTemp, retainErr = profile.RetainProcessTemp(); retainErr != nil {
+			unlockAntigravityHookDir(hooksDir)
+			return Outcome{}, "", retainErr
+		}
+	}
+	var releaseOnce sync.Once
+	releaseResources := func() error {
+		var releaseErr error
+		releaseOnce.Do(func() {
+			unlockAntigravityHookDir(hooksDir)
+			if releaseTemp != nil {
+				releaseErr = releaseTemp()
+			}
+		})
+		return releaseErr
+	}
 
 	schemaPath := ""
 	if structured {
 		schemaPath = filepath.Join(opts.ScratchDir, "schema.json")
 		if err := privatefs.WriteFile(schemaPath, opts.OutputSchema, true); err != nil {
+			_ = releaseResources()
 			return Outcome{}, "", fmt.Errorf("write Antigravity output schema: %w", err)
 		}
 	}
@@ -560,8 +610,15 @@ func InvokeAntigravityModel(
 	args := antigravityPrintArgs(geminiDir, logFile, hooksDir, "text", opts.Model, opts.Effort, schemaPath)
 	proc, err := startAntigravityPrintProcess(profileInvocation(program, nil, profile.Env), opts.WorkDir, logger, args, nil)
 	if err != nil {
+		_ = releaseResources()
 		return Outcome{}, "", err
 	}
+	proc.releaseTemp = releaseResources
+	residencyKey := opts.ScratchDir
+	if residencyKey == "" {
+		residencyKey = opts.WorkDir
+	}
+	proc.res.bind(residencyKey, profile)
 
 	promptText := antigravityModelPrompt(opts.Instructions, opts.Input)
 	go func() {
@@ -575,6 +632,11 @@ func InvokeAntigravityModel(
 	defer func() {
 		stopWatch()
 		confirmed := proc.stop()
+		if confirmed {
+			antigravityPrintResidents.forget(proc)
+		} else {
+			antigravityPrintResidents.hold(proc)
+		}
 		outcome.ExitConfirmed = confirmed
 		outcome.ExitUnconfirmed = !confirmed
 	}()

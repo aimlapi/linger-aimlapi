@@ -162,11 +162,15 @@ on demand through `ensureLocalModel` (matching `run.start`), and checks before s
 the encoded `executed` (kind `model_invoke`) fits the 4 MiB frame limit (otherwise
 it reports `failed`). `internal/provider/model_invoke.go` clamps Codex and Claude
 against their installed model catalogs after effective model resolution, while
-`internal/provider/pi_model_invoke.go` and `internal/provider/antigravity_model_invoke.go`
-clamp live against Pi's `get_state` and Antigravity's ACP session catalog; they
-run one `codex exec`, `claude -p`, ephemeral `pi` RPC turn, or isolated tool-disabled `agy acp` turn
-in a temporary directory, passing the requested `model` explicitly when
-supplied: the prompt goes through stdin or ACP, tools and user customization
+`internal/provider/pi_model_invoke.go` clamps live against Pi's `get_state` and
+`internal/provider/antigravity_model_invoke.go` clamps against the Antigravity
+catalog and headless `--effort` set; they
+run one `codex exec`, `claude -p`, ephemeral `pi` RPC turn, or isolated tool-disabled headless `agy` turn
+with a fixed private empty working directory (`model-invoke/work` under the state directory, or `<temp>/model-invoke-work`) for
+non-workspace calls (to keep runtime `cwd` prefixes stable across calls) and a
+per-call temporary directory for workspace calls and per-call scratch state,
+passing the requested `model` explicitly when
+supplied: the prompt goes through stdin or RPC, tools and user customization
 are off, and it refuses workspace files at the root named `AGENTS.md`,
 `AGENTS.override.md` or `CLAUDE.md` and anything under `.codex` or `.claude`
 at any depth. `internal/workspace/codex_invoke_home.go` prepares a
