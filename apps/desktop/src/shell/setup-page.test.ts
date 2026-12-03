@@ -1514,9 +1514,7 @@ describe("setup page BYOK", () => {
     });
     $("runtime-signin-byok-toggle").click();
     const select = $("signin-byok-provider") as HTMLSelectElement;
-    const option = [...select.options].find(
-      (item) => item.value === "aimlapi",
-    );
+    const option = [...select.options].find((item) => item.value === "aimlapi");
     expect(option?.textContent).toBe("AI/ML API");
     // Only picking it selects it; OpenRouter stays the first preset.
     expect(select.options[0]!.value).toBe("openrouter");
