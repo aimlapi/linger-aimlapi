@@ -36,9 +36,10 @@ type cuaSession struct {
 	// desktop is a second Cua session for whole-screen tools. Cua makes a
 	// desktop escalation permanent, which would disable the window tools.
 	desktop bool
-	// permitted caches a Windows UI Automation check; it cannot change while
-	// the driver process runs at the same integrity level.
-	permitted bool
+	// permitted caches a Windows UI Automation check for the session, or a
+	// macOS TCC check for macPermissionCacheTTL.
+	permitted   bool
+	permittedAt time.Time
 	// pooled marks a session whose underlying client was returned to the
 	// Manager's idle pool on close.
 	pooled bool
@@ -70,6 +71,15 @@ type cuaSession struct {
 	// independently from winKnown so unfiltered list_windows calls or failed
 	// panel lookups never erase the floating-panel baseline.
 	panelKnown map[int]map[float64]bool
+	// knownModals remembers confirmed macOS modal/open/save panel window_ids per
+	// pid so focusApp still recognizes them if hidesOnDeactivate or a transient
+	// panel scan timeout hides them from kCGWindowListOptionOnScreenOnly.
+	knownModals map[int]map[float64]bool
+	// panelCache coalesces back-to-back read-only macOS modalPanels osascript
+	// probes within a short window when no recent write occurred for the pid.
+	panelCache        map[int]cachedModalPanels
+	lastWriteAt       map[int]time.Time
+	lastGlobalWriteAt time.Time
 	// snapshots carries the Agent's tokens over the Computer's own reads.
 	snapshots *snapshotRows
 	// windowShare keeps macOS's per-window ScreenCaptureKit indicator active
@@ -96,6 +106,76 @@ type cuaSession struct {
 	// (>1366pt) windows never cross-contaminate normalized screenshot scaling.
 	logicalScales map[string]logicalWindowScale
 	frame         windowFrame
+}
+
+type cachedModalPanels struct {
+	panels []modalPanel
+	at     time.Time
+}
+
+const (
+	modalPanelsReadCacheTTL = 250 * time.Millisecond
+	macPermissionCacheTTL   = 15 * time.Second
+)
+
+func (c *cuaSession) invalidateModalPanels(pid int) {
+	now := time.Now()
+	c.mu.Lock()
+	if c.panelCache != nil {
+		if pid > 0 {
+			delete(c.panelCache, pid)
+		} else {
+			clear(c.panelCache)
+		}
+	}
+	if pid > 0 {
+		if c.lastWriteAt == nil {
+			c.lastWriteAt = map[int]time.Time{}
+		}
+		c.lastWriteAt[pid] = now
+	} else {
+		c.lastGlobalWriteAt = now
+	}
+	c.mu.Unlock()
+}
+
+func (c *cuaSession) storeModalPanels(pid int, panels []modalPanel) {
+	if pid <= 0 {
+		return
+	}
+	now := time.Now()
+	c.mu.Lock()
+	// Never populate the read cache right after a write: async sheets/panels
+	// opened by the write may still be animating into CGWindowList.
+	if now.Sub(c.lastGlobalWriteAt) >= modalPanelsReadCacheTTL && now.Sub(c.lastWriteAt[pid]) >= modalPanelsReadCacheTTL {
+		if c.panelCache == nil {
+			c.panelCache = map[int]cachedModalPanels{}
+		}
+		c.panelCache[pid] = cachedModalPanels{panels: panels, at: now}
+	}
+	c.mu.Unlock()
+}
+
+func (c *cuaSession) probeModalPanels(ctx context.Context, pid int) ([]modalPanel, error) {
+	panels, err := modalPanels(ctx, pid)
+	if err == nil {
+		c.storeModalPanels(pid, panels)
+	}
+	return panels, err
+}
+
+func (c *cuaSession) readModalPanels(ctx context.Context, pid int) ([]modalPanel, error) {
+	if pid > 0 {
+		now := time.Now()
+		c.mu.Lock()
+		cached, hit := c.panelCache[pid]
+		recentWrite := now.Sub(c.lastGlobalWriteAt) < modalPanelsReadCacheTTL || now.Sub(c.lastWriteAt[pid]) < modalPanelsReadCacheTTL
+		c.mu.Unlock()
+		if hit && !recentWrite && now.Sub(cached.at) < modalPanelsReadCacheTTL {
+			return cached.panels, nil
+		}
+	}
+	return c.probeModalPanels(ctx, pid)
 }
 
 type logicalWindowScale struct {
@@ -178,8 +258,9 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 	}
 	var client *mcpClient
 	var permitted bool
+	var permittedAt time.Time
 	if !needCatalog {
-		client, permitted = m.checkoutIdleCua(servicePID)
+		client, permitted, permittedAt = m.checkoutIdleCua(servicePID)
 	}
 	var err error
 	if client == nil {
@@ -200,7 +281,7 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 				}
 			})
 		}
-		session = &cuaSession{op: op, client: client, label: "linger-" + rand.Text(), servicePID: servicePID, permitted: permitted, snapshots: newSnapshotRows(&m.cuaInputGeneration), windowShare: watcher}
+		session = &cuaSession{op: op, client: client, label: "linger-" + rand.Text(), servicePID: servicePID, permitted: permitted, permittedAt: permittedAt, snapshots: newSnapshotRows(&m.cuaInputGeneration), windowShare: watcher}
 		client.setObserve(session.snapshots.observe)
 	}
 	if err != nil {
@@ -676,7 +757,20 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	// Only the retained original transport can drain an older cancelled call.
 	// This never constructs a new client to clear an unknown prior action.
 	c.op.manager.retryCleanup()
-	receipt, err := c.op.manager.journal.begin(ctx, actionIdentity{AgentID: c.op.spec.AgentID, OperationID: c.op.identity.OperationID, Session: c.label, Background: !holdsFocus(ctx)})
+	id := actionIdentity{AgentID: c.op.spec.AgentID, OperationID: c.op.identity.OperationID, Session: c.label, Background: !holdsFocus(ctx)}
+	var receipt *actionReceipt
+	if cuaReadTools[name] {
+		receipt, err = c.op.manager.journal.beginRead(ctx, id)
+	} else {
+		receipt, err = c.op.manager.journal.begin(ctx, id)
+		if err == nil {
+			if pidVal, ok := asFloat64(arguments["pid"]); ok && pidVal > 0 {
+				c.invalidateModalPanels(int(pidVal))
+			} else {
+				c.invalidateModalPanels(0)
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -881,6 +975,16 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		}
 	}
 	result, err = c.finishInput(ctx, name, arguments, appKeys, namedWindow, visual, result, err)
+	if !cuaReadTools[name] {
+		// Re-stamp post-write cooldown after sendInputDetailed/launchApp/finishInput
+		// complete so async sheets animating after a slow write cannot be masked
+		// by a cached modalPanels read.
+		if pidVal, ok := asFloat64(arguments["pid"]); ok && pidVal > 0 {
+			c.invalidateModalPanels(int(pidVal))
+		} else {
+			c.invalidateModalPanels(0)
+		}
+	}
 	if err == nil && prevFrontPID > 0 && !appKeys && !activatedForeground && !foregroundInput(name, arguments) && !inBatch {
 		// Re-check after finishInput's post-action settle/readback window so
 		// delayed self-activation (e.g. wxWidgets dialogs/dropdowns popping up
@@ -889,7 +993,32 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			c.restoreFocusIfStolen(ctx, prevFrontPID, int(targetPID))
 		}
 	}
+	// Reset cached permission state if a driver reply or error reports revoked OS
+	// permissions so the next call re-runs check_permissions cleanly.
+	if isPermissionDeniedDriverReply(result) || (err != nil && strings.Contains(strings.ToLower(err.Error()), "permission")) {
+		c.mu.Lock()
+		c.permitted = false
+		c.permittedAt = time.Time{}
+		c.mu.Unlock()
+	}
 	return result, err
+}
+
+func isPermissionDeniedDriverReply(result json.RawMessage) bool {
+	if len(result) == 0 {
+		return false
+	}
+	var reply cuaResult
+	if json.Unmarshal(result, &reply) != nil {
+		return false
+	}
+	for _, field := range []string{reply.Structured.Code, reply.Structured.Error.Code, reply.Structured.Degraded} {
+		low := strings.ToLower(strings.TrimSpace(field))
+		if low != "" && (strings.Contains(low, "permission") || strings.Contains(low, "accessibility") || strings.Contains(low, "screen_recording")) {
+			return true
+		}
+	}
+	return false
 }
 
 // cuaReadTools send no input.
@@ -995,6 +1124,17 @@ func (c *cuaSession) checkPermissionsCall(ctx context.Context) (json.RawMessage,
 		}
 		return nil, err
 	}
+	var perm cuaResult
+	granted := json.Unmarshal(result, &perm) == nil && cuaPermissionsGranted(perm, c.op.manager.options.CuaEmbedded)
+	c.mu.Lock()
+	if granted && (runtime.GOOS == "windows" || runtime.GOOS == "darwin") {
+		c.permitted = true
+		c.permittedAt = time.Now()
+	} else {
+		c.permitted = false
+		c.permittedAt = time.Time{}
+	}
+	c.mu.Unlock()
 	if c.op.manager.journal.blocked() {
 		return nil, errors.New("COMPUTER_ACTION_UNKNOWN: an earlier action has no verified cleanup receipt; restart alone does not authorize new input")
 	}
@@ -1337,7 +1477,7 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 			}
 		}
 	}
-	if name == "bring_to_front" && isModalPanel(ctx, arguments["pid"], arguments["window_id"]) {
+	if name == "bring_to_front" && c.isTargetModalPanel(ctx, arguments["pid"], arguments["window_id"], false) {
 		// Cua fronts only ordinary layer-0 windows. Floating and modal panels
 		// stay above the app's ordinary windows, so bringing the app forward
 		// puts them in front.
@@ -2293,6 +2433,8 @@ func (c *cuaSession) annotateInputResult(name string, result json.RawMessage) js
 		// changed since the read is not found; the Agent retried both.
 		if name == "click" && strings.Contains(string(result), "AXPress) returned -25206") {
 			result = withNote(result, "This element does not take a press. To type into the focused text area, call await v.type('text') or await ui.computer.type_text({pid, text: '...'}); to replace all text, call await v.hotkey(['cmd','a']) first.")
+		} else if name == "click" && strings.Contains(string(result), "Element does not advertise AXPress") && strings.Contains(string(result), "AXOpen") {
+			result = withNote(result, "This file-list item does not take AXPress. In an Open/Save dialog, prefer await app.openSheet(fullPath) / await app.saveSheet(fullPath) or press Cmd+Shift+G to jump directly to the path.")
 		} else if strings.Contains(string(result), "invoke_menu: path segment") {
 			result = withNote(result, "The menu item was not found by that exact title. Check the listed items first: if this is a toggle (for example, \"Make Rich Text\" appearing instead of \"Make Plain Text\"), the target mode may already be active—do not blindly send its toggle shortcut. Otherwise retry with the exact listed label or send the item's keyboard shortcut.")
 		}
@@ -2516,12 +2658,34 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 	var panelState panelProbeResult
 	panelsAttemptedPID := 0
 	if err == nil && runtime.GOOS == "darwin" && !failed(result) && name == "list_windows" {
-		targetPID := singleListedPID(result, arguments)
 		appFilter, _ := arguments["app"].(string)
+		if arguments["pid"] == nil && strings.TrimSpace(appFilter) != "" && listWindowsCount(result) == 0 {
+			// On localized macOS (where WindowServer owner names are localized
+			// instead of English bundle names), fall back to Launch Services PID
+			// lookup so list_windows({app}) finds the running app.
+			resolvedPID := 0
+			if pid, pidErr := lookupRunningAppPID(ctx, appFilter); pidErr == nil && pid > 0 {
+				resolvedPID = pid
+			} else if bundlePath := appPathByName(ctx, appFilter); bundlePath != "" {
+				if pid, pidErr := lookupRunningAppPID(ctx, bundlePath); pidErr == nil && pid > 0 {
+					resolvedPID = pid
+				}
+			}
+			if resolvedPID > 0 {
+				retryArgs := map[string]any{"pid": float64(resolvedPID), "session": c.label}
+				if v, ok := arguments["on_screen_only"]; ok {
+					retryArgs["on_screen_only"] = v
+				}
+				if retryRes, retryErr := c.client.request(ctx, "tools/call", map[string]any{"name": "list_windows", "arguments": retryArgs}); retryErr == nil && !failed(retryRes) && listWindowsCount(retryRes) > 0 {
+					result = retryRes
+				}
+			}
+		}
+		targetPID := singleListedPID(result, arguments)
 		if targetPID > 0 {
 			panelsAttemptedPID = targetPID
 			panelState.attempted = true
-			if panels, panelErr := modalPanels(ctx, targetPID); panelErr == nil {
+			if panels, panelErr := c.readModalPanels(ctx, targetPID); panelErr == nil {
 				panelState.panels = panels
 				panelState.ok = true
 				result = appendMacFloatingPanels(result, targetPID, panels)
@@ -2589,7 +2753,7 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 						stillListed := slices.ContainsFunc(windows, func(item listedWindow) bool { return item.WindowID == widVal })
 						panelVerified := true
 						if !stillListed {
-							panels, panelErr := modalPanels(ctx, int(pidVal))
+							panels, panelErr := c.probeModalPanels(ctx, int(pidVal))
 							panelState = panelProbeResult{attempted: true, ok: panelErr == nil, panels: panels}
 							panelsAttemptedPID = int(pidVal)
 							if panelErr != nil {
@@ -2648,7 +2812,7 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 			note, modalIDs = modalPanelInfoFrom(panelState.panels, arguments["window_id"])
 		} else if p, ok := arguments["pid"].(float64); ok && p > 0 && int(p) != panelsAttemptedPID {
 			panelState.attempted = true
-			if panels, panelErr := modalPanels(ctx, int(p)); panelErr == nil {
+			if panels, panelErr := c.readModalPanels(ctx, int(p)); panelErr == nil {
 				panelState.panels = panels
 				panelState.ok = true
 				note, modalIDs = modalPanelInfoFrom(panels, arguments["window_id"])
@@ -2668,6 +2832,17 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 			ordered := make([]uint32, 0, len(modalIDs)+len(confirmedDialogIDs))
 			ordered = append(ordered, modalIDs...)
 			ordered = append(ordered, confirmedDialogIDs...)
+			if runtime.GOOS == "darwin" && len(modalIDs) > 0 {
+				modalPID := panelsAttemptedPID
+				if modalPID <= 0 {
+					if p, ok := asFloat64(arguments["pid"]); ok && p > 0 {
+						modalPID = int(p)
+					}
+				}
+				if modalPID > 0 {
+					c.recordKnownModals(modalPID, modalIDs)
+				}
+			}
 			result = withModalWindowIDs(result, ordered)
 		}
 	}
@@ -3262,7 +3437,7 @@ func viewDelayForTool(toolName string) time.Duration {
 }
 
 // windowRetryDelay is how long a failed read waits before its one retry.
-var windowRetryDelay = 400 * time.Millisecond
+var windowRetryDelay = 200 * time.Millisecond
 
 // windowReadTimeoutMs is the walk budget of a macOS text read that names no
 // timeout_ms. Cua's own default of 1000 ms is enough for a native window and
@@ -3270,8 +3445,9 @@ var windowRetryDelay = 400 * time.Millisecond
 const windowReadTimeoutMs = 4000
 
 // windowRetryTimeoutMs is the budget of the one text re-read of a window
-// whose first read came back degraded.
-const windowRetryTimeoutMs = 6000
+// whose first read came back degraded. Must stay above windowReadTimeoutMs so
+// slow dense trees have a larger budget on retry.
+const windowRetryTimeoutMs = 4500
 
 // withWindowState appends what an input changed in its window, as text and
 // optionally pixels, so the Agent sees the effect and the new element tokens
@@ -3784,8 +3960,113 @@ func (c *cuaSession) replaceWinKnownLocked(pid int, known map[float64]bool) []fl
 	return gone
 }
 
+func listWindowsCount(result json.RawMessage) int {
+	var parsed struct {
+		Structured struct {
+			Windows []json.RawMessage `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &parsed) != nil {
+		return 0
+	}
+	return len(parsed.Structured.Windows)
+}
+
+func (c *cuaSession) recordKnownModals(pid int, ids []uint32) {
+	if pid <= 0 || len(ids) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.knownModals == nil {
+		c.knownModals = map[int]map[float64]bool{}
+	}
+	set := c.knownModals[pid]
+	if set == nil {
+		set = map[float64]bool{}
+		c.knownModals[pid] = set
+	}
+	for _, id := range ids {
+		if id > 0 {
+			set[float64(id)] = true
+		}
+	}
+}
+
+func (c *cuaSession) isKnownModal(pid int, wid float64) bool {
+	if pid <= 0 || wid <= 0 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.knownModals[pid][wid]
+}
+
+func (c *cuaSession) evictKnownModal(pid int, wid float64) {
+	if pid <= 0 || wid <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if set := c.knownModals[pid]; set != nil {
+		delete(set, wid)
+		if len(set) == 0 {
+			delete(c.knownModals, pid)
+		}
+	}
+}
+
+// isTargetModalPanel reports whether window is an active floating or modal
+// panel of pid. When requireOnScreen is true (once pid is frontmost or before
+// routing desktop-scoped keys in sendKeys), an ordered-out panel with
+// OnScreen == false is refused and evicted from knownModals so keystrokes are
+// never misdirected to the app's main document window.
+func (c *cuaSession) isTargetModalPanel(ctx context.Context, pid, window any, requireOnScreen bool) bool {
+	if isModalPanelWithScreen(ctx, pid, window, requireOnScreen) {
+		return true
+	}
+	number, ok := pid.(float64)
+	id, named := window.(float64)
+	if !ok || !named || number <= 0 || id <= 0 {
+		return false
+	}
+	if !c.isKnownModal(int(number), id) {
+		return false
+	}
+	if info, found := lookupWindowDisplayInfo(ctx, int(number), id); found {
+		if requireOnScreen && !info.OnScreen {
+			c.evictKnownModal(int(number), id)
+			return false
+		}
+		if info.Alpha > minVisibleWindowAlpha && info.Width > minVisiblePanelSide && info.Height > minVisiblePanelSide {
+			if info.Layer == modalPanelLayer || info.Layer == floatingPanelLayer {
+				return true
+			}
+		}
+	}
+	if requireOnScreen {
+		c.evictKnownModal(int(number), id)
+	}
+	return false
+}
+
 func (c *cuaSession) forgetWindows(pid int, windowIDs []float64) {
-	if c.snapshots == nil || pid <= 0 {
+	if pid <= 0 {
+		return
+	}
+	if len(windowIDs) > 0 {
+		c.mu.Lock()
+		if set := c.knownModals[pid]; set != nil {
+			for _, wid := range windowIDs {
+				delete(set, wid)
+			}
+			if len(set) == 0 {
+				delete(c.knownModals, pid)
+			}
+		}
+		c.mu.Unlock()
+	}
+	if c.snapshots == nil {
 		return
 	}
 	for _, wid := range windowIDs {
@@ -3826,9 +4107,13 @@ func (c *cuaSession) recordPanelsKnown(pid int, panels []modalPanel) {
 		return
 	}
 	known := map[float64]bool{}
+	liveModals := map[float64]bool{}
 	for _, panel := range panels {
 		if isListableMacFloatingPanel(panel, pid, "") {
 			known[panel.WindowID] = true
+		}
+		if panelVisible(panel) && panelIsModal(panel) && panel.WindowID > 0 {
+			liveModals[panel.WindowID] = true
 		}
 	}
 	c.mu.Lock()
@@ -3836,6 +4121,14 @@ func (c *cuaSession) recordPanelsKnown(pid int, panels []modalPanel) {
 		c.panelKnown = map[int]map[float64]bool{}
 	}
 	c.panelKnown[pid] = known
+	if len(liveModals) == 0 {
+		delete(c.knownModals, pid)
+	} else {
+		if c.knownModals == nil {
+			c.knownModals = map[int]map[float64]bool{}
+		}
+		c.knownModals[pid] = liveModals
+	}
 	c.mu.Unlock()
 }
 
@@ -4165,6 +4458,10 @@ var frontmostPID = func(ctx context.Context) (int, error) {
 
 // lsappPID returns the pid of a running application, named by bundle id,
 // name or Launch Services ASN.
+// lookupRunningAppPID resolves a macOS application name or bundle path to its
+// running PID; overridable in tests.
+var lookupRunningAppPID = lsappPID
+
 func lsappPID(ctx context.Context, app string) (int, error) {
 	info, err := exec.CommandContext(ctx, "/usr/bin/lsappinfo", "info", "-only", "pid", app).Output()
 	if err != nil {
@@ -4579,11 +4876,14 @@ func (c *cuaSession) focusApp(ctx context.Context, name string, arguments map[st
 	}
 	// A floating or modal panel sits above the app's ordinary windows without
 	// being one of them, so the front-window check and bring_to_front do not know it.
-	panel := window != nil && isModalPanel(ctx, pid, window)
+	panel := window != nil && c.isTargetModalPanel(ctx, pid, window, false)
 	isPointer := foregroundInput(name, arguments) && !keyboardInput(name, arguments)
 	var fronted any
 	switchedSpace := false
 	for attempt := range 4 {
+		if attempt > 0 && window != nil && !panel {
+			panel = c.isTargetModalPanel(ctx, pid, window, false)
+		}
 		front, err := c.checkFront(ctx, int(number))
 		if err != nil {
 			return err
@@ -4594,6 +4894,19 @@ func (c *cuaSession) focusApp(ctx context.Context, name string, arguments map[st
 		windows, top, err := c.focusedWindow(ctx, pid)
 		if err != nil {
 			return err
+		}
+		if panel && !switchedSpace && top != nil && isOtherSpaceWindow(*top) {
+			switchedSpace = true
+			if err := c.bringOtherSpaceWindowOnScreen(ctx, int(number), 0); err != nil {
+				return err
+			}
+			continue
+		}
+		if front == int(number) && window != nil && panel && !c.isTargetModalPanel(ctx, pid, window, true) {
+			// Once the app is frontmost, an ordered-out/dismissed panel is no
+			// longer on screen; fall through to exact-window validation so input
+			// is refused instead of leaking to the main document window.
+			panel = false
 		}
 		targetIdx := -1
 		if window != nil && !panel {
@@ -4912,7 +5225,10 @@ func (c *cuaSession) sendKeys(ctx context.Context, name string, arguments map[st
 			keys[field] = value
 		}
 	}
-	if arguments["window_id"] == nil {
+	if arguments["window_id"] == nil || (runtime.GOOS == "darwin" && c.isTargetModalPanel(ctx, arguments["pid"], arguments["window_id"], true)) {
+		// Layer-8 modal panels (e.g. XPC-backed NSOpenPanel/NSSavePanel) drop
+		// CGEventPostToPid keystrokes; once focusApp verified front == pid,
+		// desktop-scoped HID events reach the frontmost panel reliably.
 		keys["scope"], keys["session"] = "desktop", c.desktopLabel()
 	} else {
 		keys["pid"], keys["window_id"], keys["delivery_mode"], keys["session"] = arguments["pid"], arguments["window_id"], "foreground", c.label
@@ -5188,7 +5504,7 @@ func failed(result json.RawMessage) bool {
 
 func (c *cuaSession) requirePermissions(ctx context.Context) error {
 	c.mu.Lock()
-	permitted := c.permitted
+	permitted := c.permitted && (runtime.GOOS == "windows" || c.permittedAt.IsZero() || time.Since(c.permittedAt) < macPermissionCacheTTL)
 	c.mu.Unlock()
 	if permitted {
 		return nil
@@ -5199,9 +5515,10 @@ func (c *cuaSession) requirePermissions(ctx context.Context) error {
 	}
 	var permission cuaResult
 	if json.Unmarshal(permissions, &permission) == nil && cuaPermissionsGranted(permission, c.op.manager.options.CuaEmbedded) {
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 			c.mu.Lock()
 			c.permitted = true
+			c.permittedAt = time.Now()
 			c.mu.Unlock()
 		}
 		return nil
@@ -5459,17 +5776,31 @@ func (c *cuaSession) launchApp(ctx context.Context, arguments map[string]any) (j
 				return nil, err
 			}
 		}
-		opened := slices.ContainsFunc(windows, func(item listedWindow) bool { return !before[item.WindowID] })
-		if pidErr == nil && (opened || (len(urls) == 0 || running) && len(windows) > 0) || time.Now().After(deadline) {
+		openedVisible := slices.ContainsFunc(windows, func(item listedWindow) bool {
+			return !before[item.WindowID] && windowVisibilityRank(item) > 0
+		})
+		hasVisible := slices.ContainsFunc(windows, func(item listedWindow) bool {
+			return windowVisibilityRank(item) > 0
+		})
+		if pidErr == nil && (openedVisible || (len(urls) == 0 || running) && hasVisible) || time.Now().After(deadline) {
 			if pidErr != nil {
 				return nil, fmt.Errorf("launch_app: %s did not start", app)
 			}
 			if runtime.GOOS == "darwin" && prevFrontPID > 0 {
 				c.restoreFocusIfStolen(ctx, prevFrontPID, pid)
 			}
+			displayWindows := windows
+			if hasVisible {
+				displayWindows = make([]listedWindow, 0, len(windows))
+				for _, item := range windows {
+					if windowVisibilityRank(item) > 0 {
+						displayWindows = append(displayWindows, item)
+					}
+				}
+			}
 			text := fmt.Sprintf("Opened %s (pid %d) in the background.", app, pid)
 			listed := []map[string]any{}
-			for _, item := range windows {
+			for _, item := range displayWindows {
 				text += fmt.Sprintf("\n- %q [window_id: %v]", item.Title, item.WindowID)
 				if !before[item.WindowID] {
 					text += " new"
@@ -5494,9 +5825,9 @@ func (c *cuaSession) launchApp(ctx context.Context, arguments map[string]any) (j
 					c.recordPanelsKnown(pid, panels)
 				}
 			}
-			if runtime.GOOS == "darwin" && len(windows) > 0 {
-				tracked := windows[0]
-				for _, item := range windows {
+			if runtime.GOOS == "darwin" && len(displayWindows) > 0 {
+				tracked := displayWindows[0]
+				for _, item := range displayWindows {
 					if !before[item.WindowID] {
 						tracked = item
 						break

@@ -5476,3 +5476,301 @@ func TestMacTypeTextOverlayFallbackRefusesNonTopWindowOrModal(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func TestPR2SpeedOptimizationsReadJournalPermCacheAndModalCoalesce(t *testing.T) {
+	// 1. actionJournal.beginRead serializes and enforces pending unknown-action blocks without writing to disk.
+	jPath := filepath.Join(t.TempDir(), "journal.json")
+	j, err := openJournal(jPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readReceipt, err := j.beginRead(t.Context(), actionIdentity{AgentID: "a", OperationID: "op-read", Session: "s"})
+	if err != nil {
+		t.Fatalf("beginRead failed: %v", err)
+	}
+	if _, statErr := os.Stat(jPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("beginRead must not write journal file to disk, stat err=%v", statErr)
+	}
+	if err := readReceipt.finish(true); err != nil {
+		t.Fatalf("beginRead finish failed: %v", err)
+	}
+	// When a read fails with unconfirmed transport EOF, finish(false) lazily persists the durable block.
+	eofRead, err := j.beginRead(t.Context(), actionIdentity{AgentID: "a", OperationID: "op-eof", Session: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eofRead.finish(false); err != nil {
+		t.Fatal(err)
+	}
+	if !j.blocked() {
+		t.Fatal("expected unconfirmed beginRead finish(false) to persist durable block")
+	}
+	if _, err := j.beginRead(t.Context(), actionIdentity{AgentID: "a", OperationID: "op-blocked", Session: "s"}); err == nil || !strings.Contains(err.Error(), "COMPUTER_ACTION_UNKNOWN") {
+		t.Fatalf("expected beginRead to fail closed on pending unknown action, got %v", err)
+	}
+	if err := eofRead.finish(true); err != nil {
+		t.Fatal(err)
+	}
+	if j.blocked() {
+		t.Fatal("expected finish(true) to clear lazily persisted read block")
+	}
+
+	if runtime.GOOS != "darwin" {
+		return
+	}
+
+	// 2. macOS requirePermissions caches c.permitted=true across calls and resets on permission-denied reply.
+	origPanels := modalPanels
+	origProcCmd := processCommand
+	t.Cleanup(func() {
+		modalPanels = origPanels
+		processCommand = origProcCmd
+	})
+	var panelCalls atomic.Int32
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		panelCalls.Add(1)
+		return nil, nil
+	}
+	var procCalls atomic.Int32
+	processCommand = func(_ context.Context, _ int) (string, error) {
+		procCalls.Add(1)
+		return "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit\n", nil
+	}
+
+	var permCalls atomic.Int32
+	var denyNext atomic.Bool
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	go func() {
+		dec := json.NewDecoder(driverEnd)
+		enc := json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			var reply map[string]any
+			switch req.Params.Name {
+			case "check_permissions":
+				permCalls.Add(1)
+				reply = map[string]any{"structuredContent": map[string]any{"accessibility": true, "screen_recording": true, "source": map[string]string{"attribution": "driver-daemon"}}}
+			case "start_session", "end_session":
+				reply = map[string]any{"structuredContent": map[string]any{"session": req.Params.Arguments["session"], "active": true}}
+			case "list_windows":
+				if denyNext.Swap(false) {
+					reply = map[string]any{"isError": true, "structuredContent": map[string]any{"code": "accessibility_permission_denied"}}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "1 window"}}, "structuredContent": map[string]any{"windows": []map[string]any{{"pid": 55, "window_id": 10, "title": "Doc", "layer": 0, "z_index": 5, "is_on_screen": true}}}}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": reply}); err != nil {
+				return
+			}
+		}
+	}()
+
+	mgr, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	c := &cuaSession{
+		op:           &operation{manager: mgr, label: "op-pr2"},
+		client:       client,
+		label:        "s-pr2",
+		started:      true,
+		named:        map[int]float64{},
+		desktopCheck: func() error { return nil },
+	}
+
+	if _, err := c.call(t.Context(), "list_windows", json.RawMessage(`{"pid":55}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.call(t.Context(), "list_windows", json.RawMessage(`{"pid":55}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := permCalls.Load(); got != 1 {
+		t.Fatalf("expected macOS check_permissions to be cached after first call, got %d calls", got)
+	}
+	if got := panelCalls.Load(); got != 1 {
+		t.Fatalf("expected back-to-back read-only modalPanels to coalesce within TTL, got %d calls", got)
+	}
+	// Permission-denied reply resets c.permitted so the next call re-checks permissions.
+	denyNext.Store(true)
+	_, _ = c.call(t.Context(), "list_windows", json.RawMessage(`{"pid":55}`))
+	if _, err := c.call(t.Context(), "list_windows", json.RawMessage(`{"pid":55}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := permCalls.Load(); got != 2 {
+		t.Fatalf("expected permission-denied reply to reset cached permission state, got %d check_permissions calls", got)
+	}
+
+	// 3. chromiumProcess caches non-Chromium live PIDs briefly without re-forking ps.
+	selfPID := os.Getpid()
+	firstCheck := mgr.chromiumProcess(t.Context(), selfPID)
+	secondCheck := mgr.chromiumProcess(t.Context(), selfPID)
+	if firstCheck || secondCheck {
+		t.Fatal("expected TextEdit mock to be classified non-Chromium")
+	}
+	if got := procCalls.Load(); got != 1 {
+		t.Fatalf("expected non-Chromium live PID to hit TTL cache, got %d processCommand calls", got)
+	}
+}
+
+func TestMacM5RealChainModalFocusLocalizedListAndGhostLaunch(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS-specific test")
+	}
+
+	// 1. focusApp accepts a deactivated/timeout-missed layer-8 NSOpenPanel via
+	//    lookupWindowDisplayInfo and via remembered c.knownModals instead of
+	//    falsely refusing with "is not an on-screen focusable window".
+	origPanels := modalPanels
+	origDisplay := lookupWindowDisplayInfo
+	origFront := frontmostPID
+	origLSApp := lookupRunningAppPID
+	t.Cleanup(func() {
+		modalPanels = origPanels
+		lookupWindowDisplayInfo = origDisplay
+		frontmostPID = origFront
+		lookupRunningAppPID = origLSApp
+	})
+
+	var frontPID atomic.Int64
+	frontPID.Store(100)
+	frontmostPID = func(context.Context) (int, error) { return int(frontPID.Load()), nil }
+
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		return nil, errors.New("osascript timeout")
+	}
+	lookupWindowDisplayInfo = func(_ context.Context, pid int, wid float64) (windowDisplayInfo, bool) {
+		if pid == 55931 && wid == 4772 {
+			// Simulates hidesOnDeactivate: off-screen while inactive, on-screen once pid is frontmost.
+			return windowDisplayInfo{Found: true, OnScreen: frontPID.Load() == 55931, Layer: modalPanelLayer, Alpha: 1, Width: 880, Height: 448}, true
+		}
+		if pid == 55931 && wid == 4774 {
+			// Simulates an ordered-out/dismissed layer-8 panel that stays off-screen even when frontmost.
+			return windowDisplayInfo{Found: true, OnScreen: false, Layer: modalPanelLayer, Alpha: 1, Width: 880, Height: 448}, true
+		}
+		return windowDisplayInfo{}, false
+	}
+
+	var localizedRetries atomic.Int32
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	go func() {
+		dec := json.NewDecoder(driverEnd)
+		enc := json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			var reply map[string]any
+			switch req.Params.Name {
+			case "check_permissions":
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}, "structuredContent": map[string]any{"accessibility": true, "screen_recording": true, "source": map[string]string{"attribution": "driver-daemon"}}}
+			case "bring_to_front":
+				frontPID.Store(55931)
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "brought"}}}
+			case "list_windows":
+				if appName, _ := req.Params.Arguments["app"].(string); appName == "Preview" {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Listed 0 visible window(s)."}}, "structuredContent": map[string]any{"windows": []any{}}}
+				} else if p, ok := req.Params.Arguments["pid"].(float64); ok && int(p) == 44023 {
+					localizedRetries.Add(1)
+					reply = map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "Listed 1 visible window(s)."}},
+						"structuredContent": map[string]any{
+							"windows": []map[string]any{
+								{"pid": 44023, "window_id": 4548, "app_name": "\u9884\u89c8", "title": "m8-sample.pdf", "layer": 0, "z_index": 10, "is_on_screen": true, "bounds": map[string]any{"width": 753, "height": 775}},
+							},
+						},
+					}
+				} else {
+					reply = map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "Listed 1 visible window(s)."}},
+						"structuredContent": map[string]any{
+							"windows": []map[string]any{
+								{"pid": 55931, "window_id": 4717, "app_name": "Bambu Studio", "title": "Untitled", "layer": 0, "z_index": 5, "is_on_screen": true, "bounds": map[string]any{"width": 850, "height": 500}},
+							},
+						},
+					}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": reply}); err != nil {
+				return
+			}
+		}
+	}()
+
+	mgr, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	c := &cuaSession{
+		op:           &operation{manager: mgr, label: "op-m5"},
+		client:       client,
+		label:        "s-m5",
+		started:      true,
+		named:        map[int]float64{},
+		focus:        map[int]focusRecord{},
+		desktopCheck: func() error { return nil },
+	}
+	if err := c.focusApp(t.Context(), "press_key", map[string]any{"pid": 55931.0, "window_id": 4772.0, "key": "return"}); err != nil {
+		t.Fatalf("expected layer-8 NSOpenPanel 4772 to pass focusApp even when modalPanels times out, got %v", err)
+	}
+	// An ordered-out layer-8 panel (OnScreen == false once pid is frontmost) must fail closed.
+	c.recordKnownModals(55931, []uint32{4774})
+	if err := c.focusApp(t.Context(), "press_key", map[string]any{"pid": 55931.0, "window_id": 4774.0, "key": "return"}); err == nil || !strings.Contains(err.Error(), "COMPUTER_INPUT_NOT_SENT") {
+		t.Fatalf("expected ordered-out panel 4774 to fail closed with COMPUTER_INPUT_NOT_SENT, got %v", err)
+	}
+
+	// 2. list_windows({app: "Preview"}) on localized macOS falls back via lookupRunningAppPID.
+	lookupRunningAppPID = func(_ context.Context, name string) (int, error) {
+		if name == "Preview" {
+			return 44023, nil
+		}
+		return 0, errors.New("not running")
+	}
+	res, err := c.call(t.Context(), "list_windows", json.RawMessage(`{"app":"Preview"}`))
+	if err != nil {
+		t.Fatalf("localized list_windows fallback failed: %v", err)
+	}
+	if localizedRetries.Load() != 1 || !strings.Contains(string(res), `"window_id":4548`) {
+		t.Fatalf("expected localized list_windows({app:'Preview'}) to resolve pid 44023 window 4548, got retries=%d res=%s", localizedRetries.Load(), res)
+	}
+
+	// 3. modalPanelInfoFrom keeps an untitled layer-8 child sheet (e.g. Go-to-Folder)
+	//    that sits in FRONT of an addressed NSOpenPanel in z-order, while skipping
+	//    untitled overlays BEHIND it.
+	panels := []modalPanel{
+		{WindowID: 5356, Title: "", Layer: modalPanelLayer, Width: 460, Height: 215},
+		{WindowID: 5351, Title: "", Layer: modalPanelLayer, Width: 880, Height: 448},
+		{WindowID: 5350, Title: "", Layer: modalPanelLayer, Width: 880, Height: 448},
+	}
+	note, ids := modalPanelInfoFrom(panels, float64(5351))
+	if len(ids) != 1 || ids[0] != 5356 || !strings.Contains(note, "5356") || strings.Contains(note, "5350") {
+		t.Fatalf("expected only front child modal 5356 (not rear 5350), got ids=%v note=%q", ids, note)
+	}
+}

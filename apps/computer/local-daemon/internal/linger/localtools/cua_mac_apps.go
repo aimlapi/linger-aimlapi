@@ -409,22 +409,41 @@ func isListableMacFloatingPanel(panel modalPanel, pid int, appName string) bool 
 	return !isHelperMacWindow(candidate)
 }
 
-// isModalPanel reports whether window is a visible floating or modal panel of
-// the app (layer 3 or layer 8). Cua's front-window checks and bring_to_front
-// only know ordinary layer-0 windows, so both levels take app-level fronting.
+// isModalPanel reports whether window is a floating or modal panel of the app
+// (layer 3 or layer 8). Cua's front-window checks and bring_to_front only know
+// ordinary layer-0 windows, so both levels take app-level fronting.
+// When modalPanels (on-screen-only) misses the window (for example because a
+// panel hidesOnDeactivate while inactive or sits on another Space, or the
+// bulk scan timed out under load), fall back to a targeted single-window
+// CoreGraphics lookup by window ID.
 func isModalPanel(ctx context.Context, pid, window any) bool {
+	return isModalPanelWithScreen(ctx, pid, window, false)
+}
+
+func isModalPanelWithScreen(ctx context.Context, pid, window any, requireOnScreen bool) bool {
 	number, ok := pid.(float64)
 	id, named := window.(float64)
 	if !ok || !named {
 		return false
 	}
-	panels, err := modalPanels(ctx, int(number))
-	if err != nil {
-		return false
+	if panels, err := modalPanels(ctx, int(number)); err == nil {
+		for _, panel := range panels {
+			if panel.WindowID == id {
+				return panelVisible(panel) && panelIsOverlay(panel)
+			}
+		}
+		if requireOnScreen {
+			return false
+		}
 	}
-	for _, panel := range panels {
-		if panel.WindowID == id && panelVisible(panel) && panelIsOverlay(panel) {
-			return true
+	if info, found := lookupWindowDisplayInfo(ctx, int(number), id); found {
+		if requireOnScreen && !info.OnScreen {
+			return false
+		}
+		if info.Alpha > minVisibleWindowAlpha && info.Width > minVisiblePanelSide && info.Height > minVisiblePanelSide {
+			if info.Layer == modalPanelLayer || info.Layer == floatingPanelLayer {
+				return true
+			}
 		}
 	}
 	return false
@@ -434,20 +453,24 @@ func isModalPanel(ctx context.Context, pid, window any) bool {
 // structured list of open modal window IDs from preloaded panels so callers
 // such as ui.app() never parse English prose from untrusted AX output.
 func modalPanelInfoFrom(panels []modalPanel, window any) (string, []uint32) {
-	addressingModal := false
-	for _, panel := range panels {
+	// CGWindowListCopyWindowInfo returns windows in front-to-back z-order.
+	// When addressing a modal panel (such as NSOpenPanel), keep any untitled
+	// layer-8 child sheet in FRONT of it (index < addressedIdx, e.g. macOS
+	// Go-to-Folder popup) while still skipping untitled overlays behind it.
+	addressedIdx := -1
+	for i, panel := range panels {
 		if panel.WindowID == window && panelVisible(panel) && panelIsModal(panel) {
-			addressingModal = true
+			addressedIdx = i
 			break
 		}
 	}
 	var open []string
 	var ids []uint32
-	for _, panel := range panels {
+	for i, panel := range panels {
 		if panel.WindowID == window || !panelVisible(panel) || !panelIsModal(panel) {
 			continue
 		}
-		if addressingModal && strings.TrimSpace(panel.Title) == "" {
+		if addressedIdx >= 0 && i > addressedIdx && strings.TrimSpace(panel.Title) == "" {
 			continue
 		}
 		if panel.WindowID > 0 {
