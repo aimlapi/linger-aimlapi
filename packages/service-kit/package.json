@@ -46,6 +46,11 @@
       "types": "./src/node.ts",
       "linger-production": "./dist/node.js",
       "default": "./src/node.ts"
+    },
+    "./semver": {
+      "types": "./src/semver.ts",
+      "linger-production": "./dist/semver.js",
+      "default": "./src/semver.ts"
     }
   },
   "scripts": {
